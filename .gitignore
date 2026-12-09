@@ -1,0 +1,9 @@
+# Work folder of the converters: converted files, downloaded server SDK, portable tools
+porting/
+
+# JetBrains IDEs (IntelliJ IDEA, Rider, ...)
+.idea/
+*.iml
+*.ipr
+*.iws
+out/

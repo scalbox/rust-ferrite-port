@@ -1,0 +1,51 @@
+# Every pushed tag produces a zip with the scripts, attached to a GitHub release with the same
+# name. The release notes come from .github/release-notes.md of the tagged commit.
+#
+# A tag can be deleted and pushed again: the release is then rebuilt from scratch on the new
+# commit, so it never keeps the zip or the notes of the previous one.
+name: Release
+
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Pushing the deletion of a tag is a push event too: there is nothing to build for it.
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Pack the scripts
+        run: |
+          package="rust-ferrite-port"
+          zip_name="${package}-${GITHUB_REF_NAME//\//-}.zip"
+          mkdir -p "dist/${package}"
+          cp Convert-PluginToFerrite.ps1 Convert-ExtensionToFerrite.ps1 README.md "dist/${package}/"
+          cp -r lib "dist/${package}/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${package}/"; fi
+          (cd dist && zip -r -X "${zip_name}" "${package}")
+          echo "ZIP_PATH=dist/${zip_name}" >> "$GITHUB_ENV"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A release left over from an earlier push of the same tag is removed first. Deleting
+          # the tag on GitHub turns its release into a draft, which would otherwise stay behind.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+
+          notes=(--generate-notes)
+          if [ -f .github/release-notes.md ]; then
+            notes=(--notes-file .github/release-notes.md)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$ZIP_PATH" --verify-tag \
+            --title "Rust Ferrite Port $GITHUB_REF_NAME" "${notes[@]}"
