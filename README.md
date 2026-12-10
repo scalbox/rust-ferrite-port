@@ -246,16 +246,17 @@ Writes `porting\ferrite-plugins\MyPlugin.cs`. For each plugin the script:
    `GetComponent("Name")`, `UnityWebRequest.Post` with a dictionary or a multipart form,
    `FindObjectsOfType(typeof(T))`, `FileStorage.Store`, `PhysicsScene` queries.
 7. Rebuilds inside the plugin the types Ferrite does not have at all: multipart form sections,
-   `DownloadHandlerScript`, `NavMeshObstacle`, and the subset of `System.Drawing` plugins use.
+   `DownloadHandlerScript`, `NavMeshObstacle`, the subset of `System.Drawing` plugins use, and
+   a component that stands in for `Rigidbody.maxLinearVelocity` (see *Limitations*).
 8. Compiles again, as long as there is something left it knows how to fix, then writes the file
    and lists the remaining errors, which need a look by hand.
 
 The converted file keeps **the original's lines at their original numbers**: line numbers in
 server errors match the source. Each fix stays on the line it fixes. The types Ferrite lacks
 and the script rebuilds (multipart forms, `DownloadHandlerScript`, `NavMeshObstacle`,
-`System.Drawing`) are the one block added as whole lines: they go after the last line of the
-original, formatted, below a comment that marks where the original ends. The script checks
-this and warns if it is not so.
+`System.Drawing`, `FerriteMaxLinearVelocity`) are the one block added as whole lines: they go
+after the last line of the original, formatted, below a comment that marks where the original
+ends. The script checks this and warns if it is not so.
 
 More examples:
 
@@ -348,7 +349,17 @@ against Carbon.
   loads, not that they behave as they did on Unity. The real verdict comes from the server.
 - **Approximations.** A few fixes have no exact equivalent, and the summary lists them in the
   *Approximate* column:
-  - `maxLinearVelocity`: the speed is clamped once instead of permanently;
+  - `maxLinearVelocity`: Ferrite has no velocity cap, so a small component added to the body,
+    `FerriteMaxLinearVelocity`, applies the cap at every physics step.
+    - *Difference from Unity:* Unity applies the cap inside the physics solver. Here, during a
+      single step the body can go faster than the cap by what it gains in that step; the next
+      step brings it back.
+    - *Component kept:* it is added the first time a cap is set, then kept in a table. A
+      plugin that sets the cap at every update, as many do, never looks for it or adds it
+      again.
+    - *Same cap, no work:* setting the cap the body already has changes nothing.
+    - *Cost:* one read and one comparison per physics step for each body with a cap. Bodies
+      without a cap cost nothing: the component stays switched off.
   - the linear drives of `ConfigurableJoint` are removed;
   - `NavMeshObstacle` is an empty component that does not carve the navmesh.
 - **Features gone from the game.** If the game no longer has a feature, there is nothing to

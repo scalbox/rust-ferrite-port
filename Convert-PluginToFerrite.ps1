@@ -57,9 +57,13 @@
              defaults for the missing ones. Ferrite only has the full overload.
            - Vector3.fwd  ->  Vector3.forward.
            - ambiguous string.Join (CS0121)  ->  argument cast to IEnumerable<T>.
-           - rb.maxLinearVelocity = v;  ->  rb.linearVelocity = Vector3.ClampMagnitude(rb.linearVelocity, v);
-             APPROXIMATION: Ferrite has no velocity cap. The velocity is clamped once, at the
-             moment of the assignment, instead of permanently. The script reports it separately.
+           - rb.maxLinearVelocity = v;  ->  FerriteMaxLinearVelocity.Set(rb, v);
+             (also +=, -=, *=, /=), and a read of rb.maxLinearVelocity  ->
+             FerriteMaxLinearVelocity.Get(rb).
+             APPROXIMATION: Ferrite has no velocity cap. FerriteMaxLinearVelocity, rebuilt in
+             the plugin (see 3b), keeps the cap and applies it before every physics step, while
+             Unity applies it inside the solver: during one step the body can exceed the cap by
+             what it gains in that step. The script reports it separately.
            - UnityWebRequest.Post with a multipart form or with a WWWForm that uses AddBinaryData
              ->  FerriteMultipartForm.Post, which builds the multipart body by hand.
            - UnityWebRequest.Post(url, Dictionary<string, string>)  ->  Post(url, WWWForm) with
@@ -85,6 +89,12 @@
            - NavMeshObstacle, as an empty MonoBehaviour with the same fields.
              APPROXIMATION: on Ferrite it does not carve the navmesh; the fields only let the
              plugin compile.
+           - FerriteMaxLinearVelocity, a MonoBehaviour that stands in for
+             Rigidbody.maxLinearVelocity: added to the body the first time a cap is set, then
+             reused. At every physics step it reads the velocity, compares its square with the
+             cap's, and writes it only when it is over. It is switched off while there is no
+             cap (Unity's default, 1e16), so it costs nothing then, and setting the cap it
+             already has changes nothing.
            - the subset of System.Drawing that plugins use (Bitmap, Graphics, Brush,
              ImageFormat, RotateFlip, bilinear resizing, FillEllipse), rebuilt on Ferrite's
              Texture2D and ImageConversion, because .NET 11 on Linux has no System.Drawing.Common.
@@ -1189,18 +1199,50 @@ namespace RustFerritePort
                 return;
             }
 
-            // Only the assignment as a statement of its own: reading the value has no
-            // equivalent, and stays among the errors to review by hand.
-            if (identifier.Identifier.Text == "maxLinearVelocity" && receiverName == "Rigidbody"
-                && memberAccess.Parent is AssignmentExpressionSyntax assignment
-                && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
-                && assignment.Left == memberAccess
-                && assignment.Parent is ExpressionStatementSyntax)
+            // Ferrite has no linear velocity cap: the cap goes to the FerriteMaxLinearVelocity
+            // component rebuilt in the plugin, which applies it at every physics step. Covered:
+            // the assignment as a statement of its own (also +=, -=, *=, /=), and a plain read.
+            // ++/--, an assignment used as a value and ref/out stay among the errors to review
+            // by hand.
+            if (memberName == "maxLinearVelocity" && receiverName == "Rigidbody")
             {
+                string shimFullName;
+                ShimContainer((CompilationUnitSyntax)identifier.SyntaxTree.GetRoot(), out shimFullName);
+                var limiter = "global::" + shimFullName + ".FerriteMaxLinearVelocity";
                 var body = memberAccess.Expression.ToString();
-                Add(changes, assignment.Span,
-                    body + ".linearVelocity = global::Ferrite.Vector3.ClampMagnitude(" + body + ".linearVelocity, " + assignment.Right + ")",
-                    "maxLinearVelocity -> velocity clamped once", approximate: true);
+
+                if (memberAccess.Parent is AssignmentExpressionSyntax assignment
+                    && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                    && assignment.Left == memberAccess
+                    && assignment.Parent is ExpressionStatementSyntax)
+                {
+                    Add(changes, assignment.Span, limiter + ".Set(" + body + ", " + assignment.Right + ")",
+                        "maxLinearVelocity = v -> FerriteMaxLinearVelocity.Set (cap applied at every physics step)", approximate: true);
+                    return;
+                }
+
+                if (memberAccess.Parent is AssignmentExpressionSyntax compound
+                    && compound.Left == memberAccess
+                    && compound.Parent is ExpressionStatementSyntax
+                    && (compound.IsKind(SyntaxKind.AddAssignmentExpression) || compound.IsKind(SyntaxKind.SubtractAssignmentExpression)
+                        || compound.IsKind(SyntaxKind.MultiplyAssignmentExpression) || compound.IsKind(SyntaxKind.DivideAssignmentExpression)))
+                {
+                    var op = compound.OperatorToken.Text.TrimEnd('=');
+                    Add(changes, compound.Span,
+                        limiter + ".Set(" + body + ", " + limiter + ".Get(" + body + ") " + op + " (" + compound.Right + "))",
+                        "maxLinearVelocity " + op + "= v -> FerriteMaxLinearVelocity.Set (cap applied at every physics step)", approximate: true);
+                    return;
+                }
+
+                var written = (memberAccess.Parent is AssignmentExpressionSyntax anyAssignment && anyAssignment.Left == memberAccess)
+                              || memberAccess.Parent.IsKind(SyntaxKind.PreIncrementExpression)
+                              || memberAccess.Parent.IsKind(SyntaxKind.PreDecrementExpression)
+                              || memberAccess.Parent.IsKind(SyntaxKind.PostIncrementExpression)
+                              || memberAccess.Parent.IsKind(SyntaxKind.PostDecrementExpression)
+                              || (memberAccess.Parent is ArgumentSyntax argument && !argument.RefKindKeyword.IsKind(SyntaxKind.None));
+                if (!written)
+                    Add(changes, memberAccess.Span, limiter + ".Get(" + body + ")",
+                        "maxLinearVelocity read -> FerriteMaxLinearVelocity.Get");
             }
         }
 
@@ -1886,6 +1928,107 @@ public enum NavMeshObstacleShape
 {
     Capsule = 0,
     Box = 1
+}
+'@
+    },
+    @{
+        # The plugin's lines that set the cap are the approximation, and the summary counts
+        # them: the component itself is not counted a second time.
+        Key         = 'max-linear-velocity'
+        Triggers    = 'Rigidbody.maxLinearVelocity'
+        Approximate = $false
+        Text        = @'
+// Ferrite lacks Rigidbody.maxLinearVelocity: this component keeps the cap and applies it before
+// every physics step. Unity applies it inside the solver, so during a single step the body can
+// exceed the cap by what it gains in that step, and the next step brings it back. While there is
+// no cap the component is switched off, and a cap equal to the current one changes nothing.
+// Rebuilt by Convert-PluginToFerrite.ps1.
+
+public sealed class FerriteMaxLinearVelocity : global::Ferrite.MonoBehaviour
+{
+    // Unity's default for Rigidbody.maxLinearVelocity: in practice, no cap.
+    public const float NoLimit = 1e16f;
+
+    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::Ferrite.Rigidbody, FerriteMaxLinearVelocity> Limiters =
+        new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::Ferrite.Rigidbody, FerriteMaxLinearVelocity>();
+
+    private global::Ferrite.Rigidbody _body;
+
+    private float _limit = NoLimit;
+
+    private float _limitSquared = NoLimit * NoLimit;
+
+    public static float Get(global::Ferrite.Rigidbody body)
+    {
+        var limiter = Find(body);
+        if (limiter == null)
+        {
+            return NoLimit;
+        }
+
+        return limiter._limit;
+    }
+
+    public static void Set(global::Ferrite.Rigidbody body, float limit)
+    {
+        if (limit < 0f)
+        {
+            limit = 0f;
+        }
+
+        var limiter = Find(body);
+        if (limiter == null)
+        {
+            if (limit >= NoLimit)
+            {
+                return;
+            }
+
+            limiter = body.gameObject.AddComponent<FerriteMaxLinearVelocity>();
+            limiter._body = body;
+            Limiters.AddOrUpdate(body, limiter);
+        }
+
+        if (limiter._limit == limit)
+        {
+            return;
+        }
+
+        limiter._limit = limit;
+        limiter._limitSquared = limit * limit;
+        limiter.enabled = limit < NoLimit;
+    }
+
+    private static FerriteMaxLinearVelocity Find(global::Ferrite.Rigidbody body)
+    {
+        FerriteMaxLinearVelocity limiter;
+        if (Limiters.TryGetValue(body, out limiter) && limiter != null)
+        {
+            return limiter;
+        }
+
+        return null;
+    }
+
+    private void FixedUpdate()
+    {
+        if (_body == null)
+        {
+            global::Ferrite.Object.Destroy(this);
+            return;
+        }
+
+        if (_body.isKinematic)
+        {
+            return;
+        }
+
+        var velocity = _body.linearVelocity;
+        if (velocity.sqrMagnitude > _limitSquared)
+        {
+            _body.linearVelocity = velocity.normalized * _limit;
+        }
+    }
 }
 '@
     },
