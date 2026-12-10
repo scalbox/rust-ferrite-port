@@ -9,6 +9,7 @@ Rust to Ferrite, the .NET 11 engine of the Rust dedicated server.
   every reference and test-loads them on .NET 11.
 - `lib/`: helpers the two scripts load. Keep the folder next to them.
 - `README.md`: full documentation, with examples.
+- `README.it.md`: the same documentation in Italian.
 
 ## Getting started
 
