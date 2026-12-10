@@ -1,5 +1,7 @@
 # Every pushed tag produces a zip with the scripts, attached to a GitHub release with the same
-# name. The release notes come from .github/release-notes.md of the tagged commit.
+# name. The release description is composed from the tagged commit: first what is new in that
+# version, from .github/changelog/<tag>.md (also the message of the annotated tag), then the
+# text that is the same for every version, from .github/release-notes.md.
 #
 # A tag can be deleted and pushed again: the release is then rebuilt from scratch on the new
 # commit, so it never keeps the zip or the notes of the previous one.
@@ -43,9 +45,22 @@ jobs:
             gh release delete "$GITHUB_REF_NAME" --yes
           fi
 
-          notes=(--generate-notes)
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          : > "$notes_file"
+          changelog=".github/changelog/${GITHUB_REF_NAME}.md"
+          if [ -f "$changelog" ]; then
+            # Its first line is the subject of the tag message: the release has its own title.
+            # The blank lines that follow it go too.
+            tail -n +2 "$changelog" | sed '/./,$!d' >> "$notes_file"
+            printf '\n---\n\n' >> "$notes_file"
+          fi
           if [ -f .github/release-notes.md ]; then
-            notes=(--notes-file .github/release-notes.md)
+            cat .github/release-notes.md >> "$notes_file"
+          fi
+
+          notes=(--generate-notes)
+          if [ -s "$notes_file" ]; then
+            notes=(--notes-file "$notes_file")
           fi
           gh release create "$GITHUB_REF_NAME" "$ZIP_PATH" --verify-tag \
             --title "Rust Ferrite Port $GITHUB_REF_NAME" "${notes[@]}"

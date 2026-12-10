@@ -22,7 +22,8 @@ is the user documentation; each script documents itself (`-Help`).
 | `lib/FerriteSdk.ps1` | downloads the server assemblies into `porting/sdk`: Rust `new-engine` and `public` DLLs from Steam (DepotDownloader, file list), Oxide for Ferrite (`ferrite` branch) and Oxide for Unity (`release` branch) from `downloads.oxidemod.com`. The Unity SDK needs Oxide: without it the extension converter cannot resolve Oxide-for-Unity types such as `HashSetConverter` |
 | `lib/FerriteModFixHost.ps1` | loads Ferrite's `Ferrite.Mods.Fix.dll` in an isolated load context, away from pwsh's own Roslyn |
 | `.github/workflows/release.yml` | on every pushed tag, zips the scripts, `lib` and `README.md` into a GitHub release, deleting any earlier release of the same tag first |
-| `.github/release-notes.md` | description of the release, used both as the annotated tag message and as the GitHub release notes |
+| `.github/release-notes.md` | the part of the GitHub release description that is the same for every version |
+| `.github/changelog/vX.Y.Z.md` | what is new in one version: the annotated tag message, and the top of that release's description |
 
 `porting/` is the work folder (outputs, SDK, tools) and is git-ignored. Carbon is not
 downloaded yet. The README and the release notes say Oxide is working and that Carbon testing and
@@ -30,12 +31,16 @@ development are being finished; keep the two, and any announcement, saying the s
 
 ## Rules
 
-- **History: exactly one commit.** Changes are folded into it with `git commit --amend` and
-  published with `git push --force-with-lease`. Never add a second commit. Commit and push only
-  when the user asks.
-- **Release: always the tag `v1.0.0`.** After each amend the user deletes it, recreates it on
-  the new commit with `git tag -a v1.0.0 -F .github/release-notes.md` and pushes it, which runs
-  the release workflow.
+- **History: one commit per change, each with its own message** describing that change. The
+  first commit, `Port Oxide and Carbon plugins and extensions to Ferrite`, is published and tagged
+  `v1.0.0`: never amend or force-push published commits. Commit and push only when the user asks.
+- **Release: a new tag per release, `vMAJOR.MINOR.PATCH`** (v1.0.1 after v1.0.0). Each version
+  gets `.github/changelog/vX.Y.Z.md`: first line `Rust Ferrite Port vX.Y.Z` (the subject of the
+  tag message), then `## What's new in vX.Y.Z` with the changes since the previous tag.
+  `.github/release-notes.md` is the text that is the same for every version (what is in the zip,
+  getting started, requirements, status, support): do not put version-specific content there.
+  The user creates the tag with `git tag -a vX.Y.Z -F .github/changelog/vX.Y.Z.md` and pushes
+  it; the release workflow publishes the changelog of the tag followed by release-notes.md.
 - The converters must keep parsing on Windows PowerShell 5.1 up to the relaunch: no `??`,
   ternaries or `&&`. Defaults that use `$PSScriptRoot` are computed after the `param` block,
   because 5.1 leaves it empty in parameter defaults.

@@ -1,5 +1,3 @@
-Rust Ferrite Port v1.0.0
-
 Ports Oxide and Carbon plugins (`.cs`) and extensions (`Oxide.Ext.*.dll`) built for Unity-based
 Rust to Ferrite, the .NET 11 engine of the Rust dedicated server.
 

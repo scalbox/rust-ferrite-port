@@ -39,6 +39,14 @@
           as a literal or nameof(...) are covered. With two candidates (reflection would throw
           AmbiguousMatchException), with none, or with no flags argument, the call is left
           alone and reported.
+      2d. Rewrites the '// Reference: Unity.X' lines that name a Unity assembly Ferrite lacks,
+          e.g. Unity.Mathematics or Unity.Burst. Oxide adds every such line to the plugin's
+          compilation and, when the DLL does not exist, does not compile the plugin at all
+          ("Assembly referenced by ... plugin does not exist"); ModFix has already turned the
+          'using Unity.X;' into 'using Ferrite.X;'. The name becomes the Ferrite assembly of the
+          same name (Ferrite.Mathematics), or else the only one that holds the namespace
+          Ferrite.X (Unity.Burst -> Ferrite.Jobs, which holds Ferrite.Burst); without one the
+          line is reported. UnityEngine.* lines are left alone, because Oxide ignores them.
       3. Fixes the errors it knows, looking at the actual type of the symbols involved:
            - UnityWebRequestTexture.GetTexture(url)  ->  GetTexture(url, false)
              Ferrite only has the two-parameter overload, with no default value.
@@ -488,6 +496,8 @@ namespace RustFerritePort
         private readonly List<MetadataReference> _originalReferences = new List<MetadataReference>();
         private readonly HashSet<string> _publicizedAssemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private CSharpCompilation _originalCompilation;
+        // Names of the assemblies the server has (bin, the Oxide folder, the extensions).
+        private readonly HashSet<string> _serverAssemblies;
         private readonly string[] _modFixReferences;
         private readonly string[] _defines;
         private readonly CSharpParseOptions _parseOptions;
@@ -592,6 +602,7 @@ namespace RustFerritePort
                 _originalReferences.Add(reference);
             }
 
+            _serverAssemblies = names;
             _modFixReferences = modFixReferences;
             _defines = Ferrite.Mods.ModFix.Defines.Concat(extraDefines).Distinct().ToArray();
             _parseOptions = new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.None,
@@ -656,6 +667,7 @@ namespace RustFerritePort
 
                 if (pass == 0) FixHarmonyInstances(text, tree, model, extraTrees, changes, result);
                 if (pass == 0) FixReflectionVisibility(tree, model, changes, result);
+                if (pass == 0) FixReferenceDirectives(text, changes, result);
                 if (pass == 0 && errors.Count > 0) AddFerriteUsings(tree, model.Compilation, changes);
                 InjectShims(errors, tree, model, changes, injected);
                 foreach (var diagnostic in errors) TryFix(diagnostic, tree, model, changes);
@@ -1360,16 +1372,93 @@ namespace RustFerritePort
         {
             if (type == null || type.TypeKind == TypeKind.Error || type.ContainingAssembly == null) return null;
             if (!_publicizedAssemblies.Contains(type.ContainingAssembly.Identity.Name)) return null;
-            if (_originalCompilation == null)
-                _originalCompilation = CSharpCompilation.Create("RustFerritePortOriginals", references: _originalReferences, options: _compilationOptions);
 
-            foreach (var reference in _originalCompilation.References)
+            var originals = OriginalCompilation();
+            foreach (var reference in originals.References)
             {
-                var assembly = _originalCompilation.GetAssemblyOrModuleSymbol(reference) as IAssemblySymbol;
+                var assembly = originals.GetAssemblyOrModuleSymbol(reference) as IAssemblySymbol;
                 if (assembly == null || assembly.Identity.Name != type.ContainingAssembly.Identity.Name) continue;
                 return assembly.GetTypeByMetadataName(MetadataFullName(type.OriginalDefinition));
             }
             return null;
+        }
+
+        /// <summary>
+        /// An empty compilation over the real assemblies, used only to look up their symbols.
+        /// </summary>
+        private CSharpCompilation OriginalCompilation()
+        {
+            if (_originalCompilation == null)
+                _originalCompilation = CSharpCompilation.Create("RustFerritePortOriginals", references: _originalReferences, options: _compilationOptions);
+            return _originalCompilation;
+        }
+
+        // '// Reference: Name', the lines Oxide reads to add an assembly to the plugin's compilation.
+        private static readonly Regex ReferenceDirective = new Regex(@"^[ \t]*//[ \t]*Reference[ \t]*:[ \t]*([\w\.\-]+)", RegexOptions.Multiline);
+
+        /// <summary>
+        /// Oxide adds every '// Reference: Name' to the plugin's compilation, and when the
+        /// assembly is a Unity one Ferrite lacks (Unity.Mathematics, Unity.Burst) the plugin is not
+        /// compiled at all ("Assembly referenced by X plugin does not exist"), while this script,
+        /// which compiles against the whole of bin, sees nothing wrong. ModFix already turns the
+        /// 'using Unity.X;' into 'using Ferrite.X;': the reference follows, to the Ferrite assembly
+        /// of the same name, or else to the only one that holds the namespace Ferrite.X
+        /// (Unity.Burst -> Ferrite.Jobs, which holds Ferrite.Burst). When it is already a default
+        /// reference Oxide logs "Ignored unnecessary" and goes on. UnityEngine.* lines are left
+        /// alone: Oxide ignores them by itself.
+        /// </summary>
+        private void FixReferenceDirectives(string text, List<Change> changes, PluginFixResult result)
+        {
+            foreach (Match match in ReferenceDirective.Matches(text))
+            {
+                var group = match.Groups[1];
+                var name = group.Value.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    ? group.Value.Substring(0, group.Value.Length - 4)
+                    : group.Value;
+                if (!name.StartsWith("Unity.", StringComparison.Ordinal) || _serverAssemblies.Contains(name)) continue;
+
+                var ferriteName = "Ferrite." + name.Substring("Unity.".Length);
+                string replacement = null;
+                if (_serverAssemblies.Contains(ferriteName))
+                {
+                    replacement = ferriteName;
+                }
+                else
+                {
+                    var holders = NamespaceAssemblies(ferriteName);
+                    if (holders.Count == 1) replacement = holders[0];
+                }
+
+                if (replacement == null)
+                {
+                    var line = text.Take(group.Index).Count(c => c == '\n') + 1;
+                    result.Notes.Add("line " + line + ": '// Reference: " + group.Value + "' names an assembly Ferrite lacks and no Ferrite one replaces it;"
+                                     + " Oxide will not compile the plugin while the line is there");
+                    continue;
+                }
+
+                Add(changes, new TextSpan(group.Index, group.Length), replacement,
+                    "// Reference: " + group.Value + " -> " + replacement + " (" + name + ".dll does not exist on Ferrite, Oxide would not compile the plugin)");
+            }
+        }
+
+        /// <summary>
+        /// The assemblies whose public types include some in the namespace fullName.
+        /// </summary>
+        private List<string> NamespaceAssemblies(string fullName)
+        {
+            INamespaceSymbol space = OriginalCompilation().GlobalNamespace;
+            foreach (var part in fullName.Split('.'))
+            {
+                space = space.GetNamespaceMembers().FirstOrDefault(n => n.Name == part);
+                if (space == null) return new List<string>();
+            }
+
+            return space.ConstituentNamespaces
+                .Where(n => n.ContainingAssembly != null && n.GetTypeMembers().Any(t => t.DeclaredAccessibility == Accessibility.Public))
+                .Select(n => n.ContainingAssembly.Identity.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         private static string MetadataFullName(INamedTypeSymbol type)

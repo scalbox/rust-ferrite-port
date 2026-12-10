@@ -238,7 +238,10 @@ Writes `porting\ferrite-plugins\MyPlugin.cs`. For each plugin the script:
    stops with `Null method for ...`. The script adds `| BindingFlags.NonPublic` only when the
    plugin's flags find nothing in the real Ferrite assembly and with `NonPublic` exactly one
    member matches, so a working call never changes and no overload is picked by mistake. Other
-   cases (two candidates, none, no flags argument) are reported instead.
+   cases (two candidates, none, no flags argument) are reported instead. In the same way the
+   `// Reference: Unity.Mathematics` and `// Reference: Unity.Burst` lines, which stop Oxide from
+   compiling the plugin because those DLLs do not exist on Ferrite, are pointed to the Ferrite
+   assembly that holds the same namespace (`Ferrite.Mathematics`, `Ferrite.Jobs`).
 6. Fixes the errors it recognises, looking at the real type of each symbol: for example
    `GetComponent("Name")`, `UnityWebRequest.Post` with a dictionary or a multipart form,
    `FindObjectsOfType(typeof(T))`, `FileStorage.Store`, `PhysicsScene` queries.
@@ -355,10 +358,13 @@ against Carbon.
 
 ## Releases
 
-Every git tag pushed to GitHub starts the `Release` workflow, which packs the scripts, `lib`
-and this README into `rust-ferrite-port-<tag>.zip` and attaches it to a GitHub release with the
-same name. The release description is `.github/release-notes.md`. A tag deleted and pushed
-again rebuilds its release from scratch.
+Every version gets its own git tag, `vMAJOR.MINOR.PATCH`. Each tag pushed to GitHub starts the
+`Release` workflow, which packs the scripts, `lib` and this README into
+`rust-ferrite-port-<tag>.zip` and attaches it to a GitHub release with the same name. The
+release description starts with what is new in that version, from
+`.github/changelog/<tag>.md`, which is also the message of the annotated tag, followed by
+`.github/release-notes.md`, the part that is the same for every version. A tag deleted and
+pushed again rebuilds its release from scratch.
 
 ## Support and contributing
 
