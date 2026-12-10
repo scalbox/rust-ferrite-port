@@ -78,8 +78,12 @@
              where the new StoreByCrc exists.
            - PhysicsScene methods  ->  the same methods of Ferrite.Physics (or the NonAlloc variant).
            - rb.automaticInertiaTensor = v;  ->  if (v) rb.ResetInertiaTensor();
-           - ConfigurableJoint.xDrive/yDrive/zDrive = ...;  ->  empty statement.
-             APPROXIMATION: Ferrite has no linear joint drives; their force is lost.
+           - joint.xDrive = d;  ->  FerriteLinearDrive.Set(joint, PxD6Drive.X, d);  (also yDrive,
+             zDrive), and a read of joint.xDrive  ->  FerriteLinearDrive.Get(joint, PxD6Drive.X).
+             Ferrite's ConfigurableJoint does not expose the linear drives, but its PhysX joint
+             has them: FerriteLinearDrive, rebuilt in the plugin (see 3b), applies them through
+             the members Ferrite itself uses for the angular drives. They are private, so a
+             Ferrite update that renames them makes the plugin fail to compile, never silently.
          then compiles again, until nothing is left that it knows how to fix.
 
       3b. Rebuilds the types Ferrite lacks entirely, when an error names them:
@@ -95,6 +99,14 @@
              cap's, and writes it only when it is over. It is switched off while there is no
              cap (Unity's default, 1e16), so it costs nothing then, and setting the cap it
              already has changes nothing.
+           - FerriteLinearDrive, a MonoBehaviour that stands in for ConfigurableJoint.xDrive,
+             yDrive and zDrive: it keeps the three drives and applies them to the joint's PhysX
+             joint (Joint._px) with Ferrite's own ConfigurableJoint.Drive. A drive with no
+             spring and no damper pushes nothing, as on Unity, and adds no component; a drive
+             equal to the current one changes nothing. Ferrite rebuilds the native joint now
+             and then without the linear drives, so while a drive pushes the component compares
+             the native joint's handle with the last one at every physics step, and applies the
+             drives again when it changed.
            - the subset of System.Drawing that plugins use (Bitmap, Graphics, Brush,
              ImageFormat, RotateFlip, bilinear resizing, FillEllipse), rebuilt on Ferrite's
              Texture2D and ImageConversion, because .NET 11 on Linux has no System.Drawing.Common.
@@ -1171,14 +1183,31 @@ namespace RustFerritePort
                 return;
             }
 
-            // Ferrite's joints only have angular drives: the linear ones are removed.
+            // Ferrite's ConfigurableJoint only exposes the angular drives, although its PhysX joint
+            // has the linear ones: they go to the FerriteLinearDrive component rebuilt in the
+            // plugin. Covered: the assignment as a statement of its own, and a plain read.
             var memberName = identifier.Identifier.Text;
             if ((memberName == "xDrive" || memberName == "yDrive" || memberName == "zDrive")
-                && receiverName == "ConfigurableJoint"
-                && IsStatementAssignment(memberAccess, out var driveAssignment))
+                && receiverName == "ConfigurableJoint")
             {
-                Add(changes, driveAssignment.Parent.Span, "{ /* Ferrite: ConfigurableJoint." + memberName + " does not exist */ }",
-                    "ConfigurableJoint." + memberName + " = ... removed (no linear drives on Ferrite)", approximate: true);
+                string driveContainer;
+                ShimContainer((CompilationUnitSyntax)identifier.SyntaxTree.GetRoot(), out driveContainer);
+                var linearDrive = "global::" + driveContainer + ".FerriteLinearDrive";
+                var axis = "global::Ferrite.PhysX.PxD6Drive." + char.ToUpperInvariant(memberName[0]);
+                var joint = memberAccess.Expression.ToString();
+
+                if (IsStatementAssignment(memberAccess, out var driveAssignment))
+                {
+                    Add(changes, driveAssignment.Span, linearDrive + ".Set(" + joint + ", " + axis + ", " + driveAssignment.Right + ")",
+                        "ConfigurableJoint." + memberName + " = d -> FerriteLinearDrive.Set (linear drive of Ferrite's PhysX joint)");
+                    return;
+                }
+
+                var driveWritten = (memberAccess.Parent is AssignmentExpressionSyntax anyDriveAssignment && anyDriveAssignment.Left == memberAccess)
+                                   || (memberAccess.Parent is ArgumentSyntax driveArgument && !driveArgument.RefKindKeyword.IsKind(SyntaxKind.None));
+                if (!driveWritten)
+                    Add(changes, memberAccess.Span, linearDrive + ".Get(" + joint + ", " + axis + ")",
+                        "ConfigurableJoint." + memberName + " read -> FerriteLinearDrive.Get");
                 return;
             }
 
@@ -2027,6 +2056,173 @@ public sealed class FerriteMaxLinearVelocity : global::Ferrite.MonoBehaviour
         if (velocity.sqrMagnitude > _limitSquared)
         {
             _body.linearVelocity = velocity.normalized * _limit;
+        }
+    }
+}
+'@
+    },
+    @{
+        Key         = 'linear-drive'
+        Triggers    = 'ConfigurableJoint.xDrive,ConfigurableJoint.yDrive,ConfigurableJoint.zDrive'
+        Approximate = $false
+        Text        = @'
+// Ferrite's ConfigurableJoint lacks xDrive, yDrive and zDrive, although its PhysX joint has the
+// linear drives: this component applies them through ConfigurableJoint.Drive, the method Ferrite
+// uses for the angular drives. Ferrite rebuilds the native joint now and then (a new connected
+// body, the object enabled again) without them, so while a drive pushes, the component checks
+// at every physics step whether the native joint changed, and applies the drives again. A drive
+// with no spring and no damper pushes nothing, as on Unity, and adds no component; a drive equal
+// to the current one changes nothing. Rebuilt by Convert-PluginToFerrite.ps1.
+
+public sealed class FerriteLinearDrive : global::Ferrite.MonoBehaviour
+{
+    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::Ferrite.ConfigurableJoint, FerriteLinearDrive> Drives =
+        new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::Ferrite.ConfigurableJoint, FerriteLinearDrive>();
+
+    private global::Ferrite.ConfigurableJoint _joint;
+
+    private global::Ferrite.JointDrive _x;
+
+    private global::Ferrite.JointDrive _y;
+
+    private global::Ferrite.JointDrive _z;
+
+    // Native joint the drives were last applied to: a different one means Ferrite rebuilt it.
+    private global::System.IntPtr _appliedTo;
+
+    public static global::Ferrite.JointDrive Get(global::Ferrite.ConfigurableJoint joint, global::Ferrite.PhysX.PxD6Drive axis)
+    {
+        var drives = Find(joint);
+        if (drives == null)
+        {
+            return global::Ferrite.ConfigurableJoint.NewDrive;
+        }
+
+        return drives.Read(axis);
+    }
+
+    public static void Set(global::Ferrite.ConfigurableJoint joint, global::Ferrite.PhysX.PxD6Drive axis, global::Ferrite.JointDrive drive)
+    {
+        var drives = Find(joint);
+        if (drives == null)
+        {
+            if (IsIdle(drive))
+            {
+                return;
+            }
+
+            drives = joint.gameObject.AddComponent<FerriteLinearDrive>();
+            drives._joint = joint;
+            drives._x = global::Ferrite.ConfigurableJoint.NewDrive;
+            drives._y = global::Ferrite.ConfigurableJoint.NewDrive;
+            drives._z = global::Ferrite.ConfigurableJoint.NewDrive;
+            Drives.AddOrUpdate(joint, drives);
+        }
+
+        if (Same(drives.Read(axis), drive))
+        {
+            return;
+        }
+
+        drives.Write(axis, drive);
+        drives.Apply(axis);
+        drives.enabled = !IsIdle(drives._x) || !IsIdle(drives._y) || !IsIdle(drives._z);
+    }
+
+    private static FerriteLinearDrive Find(global::Ferrite.ConfigurableJoint joint)
+    {
+        FerriteLinearDrive drives;
+        if (Drives.TryGetValue(joint, out drives) && drives != null)
+        {
+            return drives;
+        }
+
+        return null;
+    }
+
+    private static bool IsIdle(global::Ferrite.JointDrive drive)
+    {
+        return drive.positionSpring == 0f && drive.positionDamper == 0f;
+    }
+
+    private static bool Same(global::Ferrite.JointDrive a, global::Ferrite.JointDrive b)
+    {
+        return a.positionSpring == b.positionSpring
+               && a.positionDamper == b.positionDamper
+               && a.maximumForce == b.maximumForce
+               && a.useAcceleration == b.useAcceleration;
+    }
+
+    private global::Ferrite.JointDrive Read(global::Ferrite.PhysX.PxD6Drive axis)
+    {
+        if (axis == global::Ferrite.PhysX.PxD6Drive.X)
+        {
+            return _x;
+        }
+
+        if (axis == global::Ferrite.PhysX.PxD6Drive.Y)
+        {
+            return _y;
+        }
+
+        return _z;
+    }
+
+    private void Write(global::Ferrite.PhysX.PxD6Drive axis, global::Ferrite.JointDrive drive)
+    {
+        if (axis == global::Ferrite.PhysX.PxD6Drive.X)
+        {
+            _x = drive;
+        }
+        else if (axis == global::Ferrite.PhysX.PxD6Drive.Y)
+        {
+            _y = drive;
+        }
+        else
+        {
+            _z = drive;
+        }
+    }
+
+    // One axis on the current native joint, or all three if Ferrite rebuilt it meanwhile.
+    // Without a native joint yet, FixedUpdate applies them once it exists.
+    private void Apply(global::Ferrite.PhysX.PxD6Drive axis)
+    {
+        var native = _joint._px;
+        if (!native.IsValid)
+        {
+            return;
+        }
+
+        if (native.Handle != _appliedTo)
+        {
+            ApplyAll(native);
+            return;
+        }
+
+        global::Ferrite.ConfigurableJoint.Drive(native, axis, Read(axis));
+    }
+
+    private void ApplyAll(global::Ferrite.PhysX.PxJoint native)
+    {
+        global::Ferrite.ConfigurableJoint.Drive(native, global::Ferrite.PhysX.PxD6Drive.X, _x);
+        global::Ferrite.ConfigurableJoint.Drive(native, global::Ferrite.PhysX.PxD6Drive.Y, _y);
+        global::Ferrite.ConfigurableJoint.Drive(native, global::Ferrite.PhysX.PxD6Drive.Z, _z);
+        _appliedTo = native.Handle;
+    }
+
+    private void FixedUpdate()
+    {
+        if (_joint == null)
+        {
+            global::Ferrite.Object.Destroy(this);
+            return;
+        }
+
+        var native = _joint._px;
+        if (native.IsValid && native.Handle != _appliedTo)
+        {
+            ApplyAll(native);
         }
     }
 }

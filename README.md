@@ -248,14 +248,16 @@ Writes `porting\ferrite-plugins\MyPlugin.cs`. For each plugin the script:
    `FindObjectsOfType(typeof(T))`, `FileStorage.Store`, `PhysicsScene` queries.
 7. Rebuilds inside the plugin the types Ferrite does not have at all: multipart form sections,
    `DownloadHandlerScript`, `NavMeshObstacle`, the subset of `System.Drawing` plugins use, and
-   a component that stands in for `Rigidbody.maxLinearVelocity` (see *Limitations*).
+   components that stand in for `Rigidbody.maxLinearVelocity` and for the linear drives of
+   `ConfigurableJoint` (see *Limitations*).
 8. Compiles again, as long as there is something left it knows how to fix, then writes the file
    and lists the remaining errors, which need a look by hand.
 
 The converted file keeps **the original's lines at their original numbers**: line numbers in
 server errors match the source. Each fix stays on the line it fixes. The types Ferrite lacks
 and the script rebuilds (multipart forms, `DownloadHandlerScript`, `NavMeshObstacle`,
-`System.Drawing`, `FerriteMaxLinearVelocity`) are the one block added as whole lines: they go
+`System.Drawing`, `FerriteMaxLinearVelocity`, `FerriteLinearDrive`) are the one block added as
+whole lines: they go
 after the last line of the original, formatted, below a comment that marks where the original
 ends. The script checks this and warns if it is not so.
 
@@ -361,8 +363,22 @@ against Carbon.
     - *Same cap, no work:* setting the cap the body already has changes nothing.
     - *Cost:* one read and one comparison per physics step for each body with a cap. Bodies
       without a cap cost nothing: the component stays switched off.
-  - the linear drives of `ConfigurableJoint` are removed;
-  - `NavMeshObstacle` is an empty component that does not carve the navmesh.
+  - `NavMeshObstacle` is an empty component that does not carve the navmesh: Ferrite has no
+    way to change the navmesh while the server runs.
+- **Linear drives of `ConfigurableJoint`.** Ferrite's `ConfigurableJoint` does not expose
+  `xDrive`, `yDrive` and `zDrive`, but its PhysX joint has them. A small component added to the
+  joint, `FerriteLinearDrive`, applies them with the same code Ferrite uses for the angular
+  drives, so they behave as on Unity.
+  - *Private members:* that code is private to Ferrite (`Joint._px`, `ConfigurableJoint.Drive`).
+    If a Ferrite update renames it, the converted plugin stops compiling and says so; it never
+    fails silently. Converting it again picks up the change once the script supports it.
+  - *Rebuilt joints:* Ferrite now and then rebuilds the native joint without the linear drives,
+    for example when the connected body changes. While a drive pushes, the component notices it
+    at the next physics step and applies the drives again.
+  - *No push, no work:* a drive with no spring and no damper pushes nothing, as on Unity, and
+    adds no component. Setting the drive the joint already has changes nothing.
+  - *Cost:* one comparison per physics step for each joint with a drive that pushes, and a call
+    to the physics engine only when a drive changes or the joint is rebuilt.
 - **Features gone from the game.** If the game no longer has a feature, there is nothing to
   convert: for example a plugin that changes workbench experimenting, which the game removed.
 - **Windows only.** The scripts and the tools they download target Windows x64. The server the
