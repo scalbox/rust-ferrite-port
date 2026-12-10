@@ -34,6 +34,8 @@ development are being finished; keep the two, and any announcement, saying the s
 - **History: one commit per change, each with its own message** describing that change. The
   first commit, `Port Oxide and Carbon plugins and extensions to Ferrite`, is published and tagged
   `v1.0.0`: never amend or force-push published commits. Commit and push only when the user asks.
+- **No `Co-Authored-By` line** (or any other AI attribution) in commit messages. The help of
+  Claude Code is stated once, in the README's *Credits* section.
 - **Release: a new tag per release, `vMAJOR.MINOR.PATCH`** (v1.0.1 after v1.0.0). Each version
   gets `.github/changelog/vX.Y.Z.md`: first line `Rust Ferrite Port vX.Y.Z` (the subject of the
   tag message), then `## What's new in vX.Y.Z` with the changes since the previous tag.

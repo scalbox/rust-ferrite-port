@@ -32,6 +32,7 @@ copies inside the project folder.
 - [Releases](#releases)
 - [Support and contributing](#support-and-contributing)
 - [Third-party code](#third-party-code)
+- [Credits](#credits)
 
 ## What it does
 
@@ -390,3 +391,7 @@ pushed again rebuilds its release from scratch.
 Converted plugins and extensions are modified copies of someone else's product. Use them on
 your own server only, do not redistribute them, and convert them again whenever the original is
 updated.
+
+## Credits
+
+Developed with the help of [Claude Code](https://claude.com/claude-code).
