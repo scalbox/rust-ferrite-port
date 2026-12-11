@@ -30,6 +30,7 @@ estensioni (`.dll`) di Oxide e Carbon scritti per Rust basato su Unity.
   - [Strumenti](#strumenti)
   - [SDK del server](#sdk-del-server)
   - [Usare invece un proprio server](#usare-invece-un-proprio-server)
+- [Colori nell'output](#colori-nelloutput)
 - [Convertire le estensioni](#convertire-le-estensioni)
 - [Convertire i plugin](#convertire-i-plugin)
   - [Leggere il riepilogo](#leggere-il-riepilogo)
@@ -193,6 +194,8 @@ rust-ferrite-port/
 ├── linux/
 │   ├── FerritePlatform.ps1         cosa scaricare e dove cercare su Linux
 │   └── bootstrap.sh                installa le librerie di sistema mancanti e pwsh
+├── docs/
+│   └── colors/                     i quadratini colorati della legenda di questo README
 └── porting/                        creata al primo utilizzo, ignorata da git
     ├── ferrite-dll/                estensioni convertite (uscita predefinita)
     ├── ferrite-plugins/            plugin convertiti (uscita predefinita)
@@ -305,6 +308,25 @@ Su **Linux**, per un server installato sulla stessa macchina:
 ./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions -FerriteRoot /home/rust/server -UnityManaged /home/rust/unity-server/RustDedicated_Data/Managed
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -FerriteRoot /home/rust/server
 ```
+
+## Colori nell'output
+
+I due convertitori usano gli stessi colori, ognuno con un solo significato:
+
+| Colore | Significato | Esempi |
+|---|---|---|
+| ![](docs/colors/cyan.svg) Ciano | inizia un file, un passo o un gruppo di segnalazioni di ModFix | `=== MyPlugin.cs`, `Downloading ...`, `Relaunching with ...`, `fixed by the script: 3,` |
+| ![](docs/colors/green.svg) Verde | tutto a posto, niente da fare | `Compiles on Ferrite.`, `nothing to do`, `Written: ...`, `Loading on .NET 11 succeeded.` |
+| ![](docs/colors/yellow.svg) Giallo | da controllare a mano | `check these by hand`, `[APPROXIMATION]`, `Warning: ...`, una `Note:` su quello che lo script non ha potuto correggere |
+| ![](docs/colors/red.svg) Rosso | un errore: il file non funziona, o lo script si è fermato | `Remaining errors (N):`, `Unresolved references on Ferrite`, `Not found: ...` |
+| ![](docs/colors/gray.svg) Grigio | un dettaglio | una correzione dello script, una `Note:` su quello che ha fatto, la regola e le righe di una segnalazione di ModFix |
+| ![](docs/colors/darkgray.svg) Grigio scuro | un dettaglio secondario | il testo prima (`-`) e dopo (`+`) una correzione, `ModFix said: ...`, `Requires ...` |
+| ![](docs/colors/darkcyan.svg) Ciano scuro | un link | la guida di migrazione di Facepunch |
+
+Un plugin o un'estensione senza niente di giallo o di rosso non richiede niente da parte tua. I
+colori si vedono solo nel terminale: l'output salvato in un file (`*> log.txt`, `Start-Transcript`,
+`| tee log.txt`) non ne ha, quindi cerca nel file le parole della colonna Esempi, come `to review`,
+`[APPROXIMATION]` o `Remaining errors`.
 
 ## Convertire le estensioni
 
@@ -639,14 +661,61 @@ Sopra la tabella, un blocco che inizia con `=== MyPlugin.cs` dà il dettaglio di
 - `Requires MyLibrary -> D:\Plugins\MyLibrary.cs`: i plugin richiesti usati per la verifica,
   anche quelli che a loro volta richiedono (`Requires MyBase (through MyLibrary) -> ...`);
 - `ModFix Ferrite: FER2004 x11`: le regole applicate dal correttore di Ferrite;
-- `ModFix Ferrite, to review: ...`: quello che ha segnalato senza cambiarlo;
+- `ModFix Ferrite reports: N, M to review`: quello che il correttore di Ferrite ha segnalato senza
+  cambiarlo (vedi sotto);
 - `ModFix couldn't check this file`: ha rinunciato al file. Le correzioni dello script vengono
   fatte lo stesso;
-- ogni correzione dello script: la riga, cosa fa, `[APPROXIMATION]` dove serve, e il testo prima
-  (`-`) e dopo (`+`);
-- le righe `Note:`, per esempio quando è stato aggiunto `using Ferrite;`;
+- ogni correzione dello script: la riga, cosa fa, `[APPROXIMATION]` dove serve, il testo che ha
+  tolto (`-`) e quello che ha messo al suo posto (`+`). Si vede solo il testo cambiato, non la
+  riga intera; una correzione che aggiunge soltanto scrive `- (nothing removed)`, una che toglie
+  soltanto scrive `+ (nothing added)`. Il riepilogo omette il `global::` che lo script scrive nel
+  file davanti ai nomi che aggiunge, e taglia con `...` un testo più lungo di 160 caratteri: il
+  file contiene il testo completo;
+- le righe `Note:`: in grigio quello che lo script ha fatto, per esempio quando ha aggiunto
+  `using Ferrite;`; in giallo quello che non ha potuto correggere, per esempio una chiamata di
+  reflection che su Ferrite restituisce null;
 - `Compiles on Ferrite.`, oppure `Remaining errors (N):` con riga, colonna, codice e messaggio di
   ogni errore.
+
+ModFix guarda il plugin originale, prima delle correzioni dello script, quindi una parte di quello
+che segnala è già sistemata nel file convertito. Lo script verifica ogni segnalazione lì, sulla sua
+riga, e divide le segnalazioni in gruppi:
+
+```
+=== MyPlugin.cs
+    ModFix Ferrite reports: 3, 1 to review
+      to review: 1, check these by hand
+        ModFix warns this code may not work, or may work differently, on Ferrite.
+        FER2028, line 930
+          ModFix said: An exception thrown in this async void method ends the server process on
+          .NET; Mono only logged it. Catch exceptions inside it: wrap its body, or each iteration
+          of its loop, in try/catch and log.
+          https://github.com/Facepunch/Ferrite/blob/master/docs/mods/migration-guide.md#...
+      already on Ferrite's server (Ferrite.Engine): 2, nothing to do
+        ModFix thinks these are missing, but the server has them and the lines compile.
+        FER2011 WWWForm.AddField, lines 120, 121
+          ModFix said: 'WWWForm.AddField' isn't on Ferrite's server: post a string
+          (UnityWebRequest.Post( uri, postData, contentType )) or use System.Net.Http.HttpClient
+          https://github.com/Facepunch/Ferrite/blob/master/docs/mods/migration-guide.md#...
+```
+
+- La prima riga conta le segnalazioni e quelle ancora da controllare: verde quando non ne resta
+  nessuna, gialla altrimenti.
+- Ogni gruppo si apre con il suo esito e il numero (ciano), poi cosa fare: `check these by hand`
+  (giallo) o `nothing to do` (verde). La riga sotto lo spiega, con lo stesso giallo o verde. I
+  gruppi da controllare vengono per primi:
+  - **to review** (giallo): ModFix avvisa di codice che potrebbe non funzionare, o comportarsi in
+    modo diverso, su .NET. Leggi il messaggio e controlla il codice a mano.
+  - **fixed by the script** (verde): ModFix ha solo segnalato questi problemi reali, senza
+    cambiare il codice; lo script li ha corretti, riscrivendo quel codice o ricostruendo il tipo
+    che usa. Non c'è niente da fare.
+  - **already on Ferrite's server** (verde): ModFix dice che il nome manca, ma il server ce l'ha,
+    nell'assembly tra parentesi, e la riga compila. Non c'è niente da fare.
+- Sotto ogni gruppo, la regola e le righe in cui è stata trovata (grigio). Le segnalazioni con la
+  stessa regola e lo stesso messaggio sono scritte una volta sola, seguite da tutte le righe in cui
+  sono state trovate.
+- Poi `ModFix said:` con il messaggio di ModFix (grigio scuro), e il link alla guida di migrazione
+  di Facepunch (ciano scuro), quindi il suo consiglio resta sempre.
 
 ### A cosa serve -ExtensionDir
 
@@ -853,7 +922,7 @@ Linux.
 Ogni versione ha il suo tag git, `vMAJOR.MINOR.PATCH`. Ogni tag inviato a GitHub avvia il
 workflow `Release`, che:
 
-- impacchetta i lanciatori, le cartelle `common`, `win` e `linux` e i README in
+- impacchetta i lanciatori, le cartelle `common`, `win`, `linux` e `docs` e i README in
   `rust-ferrite-port-<tag>.zip`, un solo zip per entrambi i sistemi;
 - lo allega a una release GitHub con lo stesso nome;
 - scrive la descrizione della release: prima le novità di quella versione, da

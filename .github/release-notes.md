@@ -12,6 +12,8 @@ One zip for Windows and Linux:
 - `common/`, `win/`, `linux/`: what the launchers run. Keep the folders next to them.
 - `README.md`: full documentation, with examples.
 - `README.it.md`: the same documentation in Italian.
+- `docs/`: the images the READMEs show: a square of each color the output uses, next to its
+  meaning in the color legend.
 
 ## Getting started
 

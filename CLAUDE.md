@@ -27,7 +27,8 @@ its Italian translation; each script documents itself (`-Help`).
 | `common/FerriteModFixHost.ps1` | loads Ferrite's `Ferrite.Mods.Fix.dll` in an isolated load context (`common/FerriteModFixContext.cs`), away from pwsh's own Roslyn |
 | `win/FerritePlatform.ps1`, `linux/FerritePlatform.ps1` | `Get-FerritePlatform` (rid, download asset names, .NET search folders) and `Set-FerriteExecutable`; the converters dot-source the one for the running system |
 | `linux/bootstrap.sh` | installs the missing system libraries with apt-get, dnf, yum, zypper or pacman, and portable pwsh 7.7+ into `porting/tools/linux-x64/pwsh` (each system keeps its tools in `porting/tools/<rid>`) |
-| `.github/workflows/release.yml` | on every pushed tag, zips the launchers, `common`, `win`, `linux`, `README.md` and `README.it.md` into a GitHub release, deleting any earlier release of the same tag first |
+| `docs/colors/*.svg` | the color squares of the legend in the READMEs, one per console color, with Windows Terminal's values |
+| `.github/workflows/release.yml` | on every pushed tag, zips the launchers, `common`, `win`, `linux`, `docs`, `README.md` and `README.it.md` into a GitHub release, deleting any earlier release of the same tag first |
 | `.github/release-notes.md` | the part of the GitHub release description that is the same for every version |
 | `.github/changelog/vX.Y.Z.md` | what is new in one version: the annotated tag message, and the top of that release's description |
 

@@ -350,6 +350,132 @@ if ($ferriteHost) {
     exit (Invoke-FerriteScriptInHost -PwshPath $ferriteHost -ScriptPath $PSCommandPath -Parameters $PSBoundParameters -RunStart $runStart)
 }
 
+# Splits a text into lines of at most $width characters, at the spaces.
+function Split-FerriteText([string]$text, [int]$width) {
+    $lines = @()
+    $current = ''
+    foreach ($word in ($text -split ' ')) {
+        if ($word -eq '') {
+            continue
+        }
+
+        if ($current -eq '') {
+            $current = $word
+        }
+        elseif ($current.Length + 1 + $word.Length -le $width) {
+            $current += ' ' + $word
+        }
+        else {
+            $lines += $current
+            $current = $word
+        }
+    }
+
+    if ($current -ne '') {
+        $lines += $current
+    }
+
+    return $lines
+}
+
+# Writes one line in two colors. Two Write-Host calls with -NoNewline would split it in two
+# lines in output saved with *>, so the second color is an ANSI code inside a single
+# Write-Host: PowerShell removes it from output saved with *> or Start-Transcript. When the
+# output itself goes to a file or a pipe, which would keep the code, the line is written in
+# the first color only.
+function Write-FerriteTwoColors([string]$first, [string]$firstColor, [string]$second, [string]$secondColor) {
+    $codes = @{ Green = 92; Yellow = 93 }
+    if ([Console]::IsOutputRedirected -or -not $codes.ContainsKey($secondColor)) {
+        Write-Host ($first + $second) -ForegroundColor $firstColor
+        return
+    }
+
+    $escape = [char]27
+    Write-Host ('{0}{1}[{2}m{3}{1}[0m' -f $first, $escape, $codes[$secondColor], $second) -ForegroundColor $firstColor
+}
+
+# What ModFix reported without changing it, checked against the converted file: a count, then
+# one group per outcome (to review first, then the resolved ones). Each group opens with its
+# name and count (cyan) and what to do, then a line that explains it: green when there is
+# nothing to do, yellow when the reports need a look. Reports with
+# the same rule and message are written once, with every line they were found on (gray), then
+# ModFix's own message (dark gray) and its link (dark cyan).
+function Write-ModFixFindings($findings) {
+    $all = @($findings)
+    if ($all.Count -eq 0) {
+        return
+    }
+
+    $toReview = @($all | Where-Object { -not $_.Resolved }).Count
+    $color = 'Green'
+    if ($toReview -gt 0) {
+        $color = 'Yellow'
+    }
+    Write-Host "    ModFix Ferrite reports: $($all.Count), $toReview to review" -ForegroundColor $color
+
+    $outcomes = @('')
+    $outcomes += @($all | Where-Object { $_.Resolved } | ForEach-Object { $_.Resolved } | Select-Object -Unique)
+    foreach ($outcome in $outcomes) {
+        $members = @($all | Where-Object { [string]$_.Resolved -eq $outcome })
+        if ($members.Count -eq 0) {
+            continue
+        }
+
+        $groupColor = 'Green'
+        $title = $outcome
+        $verdict = 'nothing to do'
+        if ($outcome -eq '') {
+            $groupColor = 'Yellow'
+            $title = 'to review'
+            $verdict = 'check these by hand'
+            $meaning = 'ModFix warns this code may not work, or may work differently, on Ferrite.'
+        }
+        elseif ($outcome.StartsWith('fixed by the script')) {
+            $meaning = 'ModFix only reported these real problems: the script fixed them (the changes are listed below).'
+        }
+        else {
+            $meaning = 'ModFix thinks these are missing, but the server has them and the lines compile.'
+        }
+        Write-FerriteTwoColors "      ${title}: $($members.Count), " Cyan $verdict $groupColor
+        foreach ($line in (Split-FerriteText $meaning 100)) {
+            Write-Host "        $line" -ForegroundColor $groupColor
+        }
+
+        $groups = $members | Group-Object -Property Rule, Name, Message, HelpLink
+        foreach ($group in $groups) {
+            $first = $group.Group[0]
+            $sameLine = @($group.Group | Group-Object Line | Where-Object { $_.Count -gt 1 } | ForEach-Object { [int]$_.Name })
+            $places = @($group.Group | Sort-Object Line, Column | ForEach-Object {
+                if ($sameLine -contains $_.Line) {
+                    "$($_.Line):$($_.Column)"
+                }
+                else {
+                    "$($_.Line)"
+                }
+            })
+
+            $word = 'line'
+            if ($places.Count -gt 1) {
+                $word = 'lines'
+            }
+
+            $heading = $first.Rule
+            if ($first.Name) {
+                $heading += ' ' + $first.Name
+            }
+            Write-Host "        $heading, $word $($places -join ', ')" -ForegroundColor Gray
+
+            foreach ($line in (Split-FerriteText ('ModFix said: ' + $first.Message) 92)) {
+                Write-Host "          $line" -ForegroundColor DarkGray
+            }
+
+            if ($first.HelpLink) {
+                Write-Host "          $($first.HelpLink)" -ForegroundColor DarkCyan
+            }
+        }
+    }
+}
+
 # A comma-separated path arrives as a single string when the script is launched with
 # pwsh -File: it is split here, so -Path a,b works both ways.
 function Split-PathList([string[]]$items) {
@@ -702,14 +828,26 @@ try {
         $result = $fixer.Fix($fileName, $text, [string[]]$extra, -not $NoModFix)
 
         foreach ($item in $result.ModFixApplied) { Write-Host "    ModFix Ferrite: $item" }
-        foreach ($item in $result.ModFixLeft) { Write-Host "    ModFix Ferrite, to review: $item" -ForegroundColor Yellow }
+        Write-ModFixFindings $result.ModFixFindings
         foreach ($fix in $result.Fixes) {
             $color = if ($fix.Approximate) { 'Yellow' } else { 'Gray' }
             $tag = if ($fix.Approximate) { ' [APPROXIMATION]' } else { '' }
             Write-Host ("    {0,6}: {1}{2}" -f $fix.Line, $fix.Rule, $tag) -ForegroundColor $color
-            Write-Host ("            - {0}" -f $fix.Before) -ForegroundColor DarkGray
-            Write-Host ("            + {0}" -f $fix.After) -ForegroundColor DarkGray
+            # A fix that only inserts, or only removes, has no text on one side: say so rather
+            # than leave the line empty.
+            $before = $fix.Before
+            if ([string]::IsNullOrEmpty($before)) {
+                $before = '(nothing removed)'
+            }
+            $after = $fix.After
+            if ([string]::IsNullOrEmpty($after)) {
+                $after = '(nothing added)'
+            }
+            Write-Host ("            - {0}" -f $before) -ForegroundColor DarkGray
+            Write-Host ("            + {0}" -f $after) -ForegroundColor DarkGray
         }
+        # Gray: what the script did, nothing to check. Yellow: what it could not fix.
+        foreach ($note in $result.InfoNotes) { Write-Host "    Note: $note" -ForegroundColor Gray }
         foreach ($note in $result.Notes) { Write-Host "    Note: $note" -ForegroundColor Yellow }
         if (-not $result.LinesPreserved) {
             Write-Host '    The line count changed: the server line numbers no longer match the source.' -ForegroundColor Yellow

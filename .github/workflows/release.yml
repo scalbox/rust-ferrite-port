@@ -32,7 +32,8 @@ jobs:
           cp Convert-PluginToFerrite.ps1 Convert-ExtensionToFerrite.ps1 \
              Convert-PluginToFerrite.sh Convert-ExtensionToFerrite.sh \
              README.md README.it.md "dist/${package}/"
-          cp -r common win linux "dist/${package}/"
+          # docs holds the pictures the READMEs show, such as the color legend.
+          cp -r common win linux docs "dist/${package}/"
           if [ -f LICENSE ]; then cp LICENSE "dist/${package}/"; fi
           # The Linux launchers must stay executable once unzipped: zip keeps the mode.
           chmod +x "dist/${package}"/*.sh "dist/${package}/linux/bootstrap.sh"

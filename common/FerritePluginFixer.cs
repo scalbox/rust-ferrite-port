@@ -29,13 +29,34 @@ namespace RustFerritePort
         public string Message { get; set; }
     }
 
+    public sealed class ModFixFinding
+    {
+        // ModFix's own line: file(line,column): severity rule: message.
+        public string Text { get; set; }
+        public string Rule { get; set; }
+        public string Severity { get; set; }
+        public int Line { get; set; }
+        public int Column { get; set; }
+        // The name the message is about, as ModFix quotes it ('WWWForm.AddField'), or null.
+        public string Name { get; set; }
+        public string Message { get; set; }
+        public string HelpLink { get; set; }
+        // Null while the finding is still to review; otherwise why it needs nothing more, for
+        // example "fixed by the script".
+        public string Resolved { get; set; }
+    }
+
     public sealed class PluginFixResult
     {
         public string Text { get; set; }
         public List<string> ModFixApplied { get; } = new List<string>();
-        public List<string> ModFixLeft { get; } = new List<string>();
+        // What ModFix reported without changing it, each checked against the converted file.
+        public List<ModFixFinding> ModFixFindings { get; } = new List<ModFixFinding>();
         public List<PluginFix> Fixes { get; } = new List<PluginFix>();
         public List<PluginError> Errors { get; } = new List<PluginError>();
+        // Notes that only say what the script did, with nothing left to check.
+        public List<string> InfoNotes { get; } = new List<string>();
+        // Notes about what the script could not fix: they need a look.
         public List<string> Notes { get; } = new List<string>();
         public bool LinesPreserved { get; set; }
     }
@@ -196,15 +217,16 @@ namespace RustFerritePort
             if (!FerriteUsing.IsMatch(text) && FerriteUsingAfterUnity.IsMatch(text))
             {
                 text = FerriteUsingAfterUnity.Replace(text, "$1using Ferrite; $2", 1);
-                result.Notes.Add("moved 'using Ferrite;' before 'using UnityEngine;', at the start of the line, where Oxide looks for it");
+                result.InfoNotes.Add("moved 'using Ferrite;' before 'using UnityEngine;', at the start of the line, where Oxide looks for it");
             }
 
             if (UnityUsing.IsMatch(text) && !FerriteUsing.IsMatch(text))
             {
                 text = UnityUsing.Replace(text, "$1using Ferrite; $2", 1);
-                result.Notes.Add("added 'using Ferrite;' before 'using UnityEngine;', on the same line, as Oxide does on the server");
+                result.InfoNotes.Add("added 'using Ferrite;' before 'using UnityEngine;', on the same line, as Oxide does on the server");
             }
 
+            var modFixLeft = new List<Ferrite.Mods.SourceFinding>();
             if (useModFix)
             {
                 var options = new Ferrite.Mods.SourceFixOptions { ReferencesOnly = false, Defines = _defines.ToList() };
@@ -212,7 +234,7 @@ namespace RustFerritePort
 
                 var modFix = Ferrite.Mods.ModFix.FixSource(fileName, text, options);
                 foreach (var pair in modFix.Fixed) result.ModFixApplied.Add(pair.Key + " x" + pair.Value);
-                foreach (var finding in modFix.Left) result.ModFixLeft.Add(finding.ToString());
+                modFixLeft.AddRange(modFix.Left);
 
                 if (modFix.Changed)
                 {
@@ -250,7 +272,8 @@ namespace RustFerritePort
             }
 
             var finalTree = CSharpSyntaxTree.ParseText(text, _parseOptions, fileName);
-            foreach (var diagnostic in Errors(Compile(finalTree, extraTrees).GetSemanticModel(finalTree)))
+            var finalModel = Compile(finalTree, extraTrees).GetSemanticModel(finalTree);
+            foreach (var diagnostic in Errors(finalModel))
             {
                 var position = diagnostic.Location.GetLineSpan().StartLinePosition;
                 result.Errors.Add(new PluginError
@@ -268,7 +291,93 @@ namespace RustFerritePort
             var marker = text.LastIndexOf(AppendedMarker, StringComparison.Ordinal);
             var originalPart = marker >= 0 ? text.Substring(0, marker) : text;
             result.LinesPreserved = CountLines(originalPart.TrimEnd()) == originalLines;
+
+            foreach (var finding in modFixLeft)
+            {
+                result.ModFixFindings.Add(new ModFixFinding
+                {
+                    Text = finding.ToString(),
+                    Rule = finding.Rule,
+                    Severity = finding.Severity,
+                    Line = finding.Line,
+                    Column = finding.Column,
+                    Name = QuotedName(finding.Message),
+                    Message = finding.Message,
+                    HelpLink = finding.HelpLink,
+                    Resolved = result.LinesPreserved ? ResolvedFinding(finding, finalTree, finalModel, marker, result) : null
+                });
+            }
+
             return result;
+        }
+
+        // ModFix runs on the original, before the script's own fixes: some of what it reports is
+        // gone from the converted file. A finding is resolved when, on its line, which still has
+        // the original's number, the converted file compiles and the name it reports either
+        // is no longer there because the script rewrote the line, or is a type or member the
+        // script rebuilt, or, for a name ModFix says is missing, is on Ferrite's server after
+        // all. Anything else, behaviour warnings included, stays to review.
+        private const string MissingOnServer = "isn't on Ferrite's server";
+
+        private static string ResolvedFinding(Ferrite.Mods.SourceFinding finding, SyntaxTree tree,
+            SemanticModel model, int marker, PluginFixResult result)
+        {
+            var line = finding.Line;
+            if (line < 1 || line > tree.GetText().Lines.Count) return null;
+            if (result.Errors.Any(e => e.Line == line)) return null;
+
+            var name = ReportedName(finding.Message);
+            if (name == null) return null;
+
+            var lineSpan = tree.GetText().Lines[line - 1].Span;
+            var symbols = tree.GetRoot().DescendantNodes(lineSpan)
+                .OfType<SimpleNameSyntax>()
+                .Where(n => lineSpan.Contains(n.Span) && n.Identifier.ValueText == name)
+                .Select(n =>
+                {
+                    var info = model.GetSymbolInfo(n);
+                    return info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+                })
+                .Where(s => s != null)
+                .ToList();
+
+            if (symbols.Count == 0)
+                return result.Fixes.Any(f => f.Line == line) ? "fixed by the script" : null;
+
+            if (marker >= 0 && symbols.All(s => s.Locations.Any(l => l.IsInSource && l.SourceTree == tree && l.SourceSpan.Start > marker)))
+                return "fixed by the script";
+
+            if (finding.Message != null && finding.Message.Contains(MissingOnServer)
+                && symbols.All(s => s.Locations.All(l => l.IsInMetadata) && s.ContainingAssembly != null))
+            {
+                var assemblies = symbols.Select(s => s.ContainingAssembly.Name).Distinct().OrderBy(a => a, StringComparer.Ordinal);
+                return "already on Ferrite's server (" + string.Join(", ", assemblies) + ")";
+            }
+
+            return null;
+        }
+
+        // The name a ModFix message is about: the last part of the first quoted name, without
+        // type arguments or a parameter list ('WWWForm.AddField' -> AddField).
+        private static string ReportedName(string message)
+        {
+            var name = QuotedName(message);
+            if (name == null) return null;
+            var cut = name.IndexOfAny(new[] { '<', '(' });
+            if (cut >= 0) name = name.Substring(0, cut);
+            name = name.Substring(name.LastIndexOf('.') + 1).Trim();
+            return SyntaxFacts.IsValidIdentifier(name) ? name : null;
+        }
+
+        // The first quoted name of a ModFix message ('WWWForm.AddField' -> WWWForm.AddField).
+        private static string QuotedName(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return null;
+            var start = message.IndexOf('\'');
+            if (start < 0) return null;
+            var end = message.IndexOf('\'', start + 1);
+            if (end <= start + 1) return null;
+            return message.Substring(start + 1, end - start - 1);
         }
 
         private sealed class Change
@@ -1311,10 +1420,14 @@ namespace RustFerritePort
             })).ToString();
         }
 
+        // The text of a fix as the report shows it: on one line, without the global:: the script
+        // writes in the file so that no type of the plugin can take a name's place, and cut at
+        // 160 characters. The file keeps the text as it is.
         private static string Shorten(string text)
         {
             var single = string.Join(" ", text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
-            return single.Length <= 140 ? single : single.Substring(0, 137) + "...";
+            single = single.Replace("global::", "");
+            return single.Length <= 160 ? single : single.Substring(0, 157) + "...";
         }
 
         private static int CountLines(string text)
