@@ -29,9 +29,13 @@ jobs:
           package="rust-ferrite-port"
           zip_name="${package}-${GITHUB_REF_NAME//\//-}.zip"
           mkdir -p "dist/${package}"
-          cp Convert-PluginToFerrite.ps1 Convert-ExtensionToFerrite.ps1 README.md README.it.md "dist/${package}/"
-          cp -r lib "dist/${package}/"
+          cp Convert-PluginToFerrite.ps1 Convert-ExtensionToFerrite.ps1 \
+             Convert-PluginToFerrite.sh Convert-ExtensionToFerrite.sh \
+             README.md README.it.md "dist/${package}/"
+          cp -r common win linux "dist/${package}/"
           if [ -f LICENSE ]; then cp LICENSE "dist/${package}/"; fi
+          # The Linux launchers must stay executable once unzipped: zip keeps the mode.
+          chmod +x "dist/${package}"/*.sh "dist/${package}/linux/bootstrap.sh"
           (cd dist && zip -r -X "${zip_name}" "${package}")
           echo "ZIP_PATH=dist/${zip_name}" >> "$GITHUB_ENV"
 

@@ -1,27 +1,29 @@
 <#
 .SYNOPSIS
     Provides the Ferrite converters with the tools they need, downloading portable copies into
-    porting\tools when the system lacks them.
+    porting/tools when the system lacks them.
 
 .DESCRIPTION
-    Not a script to run: Convert-PluginToFerrite.ps1 and Convert-ExtensionToFerrite.ps1
-    dot-source it from the lib folder.
+    Not a script to run: the converters in this folder dot-source it, after the platform file
+    of the system they run on (win/FerritePlatform.ps1 or linux/FerritePlatform.ps1), which says
+    what to download and where to look.
 
     The converters need three things that no SDK provides:
 
       - pwsh on .NET 11. The scripts load Ferrite's assemblies, which target net11.0, into their
         own process: a host on an older runtime cannot load them. When the script runs on a
         different host (Windows PowerShell 5.1, a pwsh on .NET 10, ...) a suitable pwsh is
-        looked for on the system, then in porting\tools\pwsh; if there is none, the official
-        PowerShell zip is downloaded from GitHub and the script is relaunched with it.
+        looked for on the system, then in porting/tools/pwsh; if there is none, the official
+        PowerShell archive is downloaded from GitHub and the script is relaunched with it. On
+        Linux the launcher (Convert-*.sh) has already done this before starting the script.
       - the Microsoft.NETCore.App 11 runtime, whose assemblies are the base-library references
-        for compiling. It is looked for in Program Files\dotnet, then in porting\tools\dotnet;
-        if it is missing, the official Microsoft zip is downloaded.
+        for compiling. It is looked for where the platform installs .NET, then in
+        porting/tools/dotnet; if it is missing, the official Microsoft archive is downloaded.
       - DepotDownloader, which fetches from Steam only the server DLLs the converters need
         (see FerriteSdk.ps1). It is downloaded from its GitHub releases into
-        porting\tools\depotdownloader.
+        porting/tools/depotdownloader.
 
-    All of them are portable: they are extracted into porting\tools and nothing is installed on
+    All of them are portable: they are extracted into porting/tools and nothing is installed on
     the system. A download is checked against the hash its source publishes, when the source
     publishes one, before it is extracted.
 
@@ -68,12 +70,13 @@ function Get-FerriteJson
     return Invoke-RestMethod -Uri $Uri -UseBasicParsing -Headers @{ 'User-Agent' = 'rust-ferrite-port' }
 }
 
-function Install-FerritePortableZip
+function Install-FerritePortableArchive
 {
     <#
-        Downloads a zip, checks its hash and extracts it into $Destination. It is extracted into
-        a temporary folder next to it and renamed only at the end: an interrupted download never
-        leaves a half-written folder that would look valid the next time.
+        Downloads a .zip or .tar.gz archive, checks its hash and extracts it into $Destination.
+        It is extracted into a temporary folder next to it and renamed only at the end: an
+        interrupted download never leaves a half-written folder that would look valid the next
+        time.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$Uri,
@@ -83,9 +86,13 @@ function Install-FerritePortableZip
         [string]$ExpectedHash
     )
 
+    $isTar = $Uri -like '*.tar.gz'
+    $extension = '.zip'
+    if ($isTar) { $extension = '.tar.gz' }
+
     $parent = Split-Path $Destination -Parent
     New-Item -ItemType Directory -Force $parent | Out-Null
-    $archive = Join-Path $parent ("download-{0}.zip" -f [guid]::NewGuid().ToString('N'))
+    $archive = Join-Path $parent ("download-{0}{1}" -f [guid]::NewGuid().ToString('N'), $extension)
     $staging = "$Destination.partial"
 
     Write-Host "Downloading $Description into $Destination ..." -ForegroundColor Cyan
@@ -109,8 +116,21 @@ function Install-FerritePortableZip
         }
 
         if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
+        if ($isTar)
+        {
+            # tar keeps the executable bit of the files, which a .tar.gz for Linux relies on.
+            New-Item -ItemType Directory -Force $staging | Out-Null
+            & tar -xzf $archive -C $staging
+            if ($LASTEXITCODE -ne 0)
+            {
+                throw "tar could not extract $archive (exit code $LASTEXITCODE)"
+            }
+        }
+        else
+        {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
+        }
 
         if (Test-Path $Destination) { Remove-Item $Destination -Recurse -Force }
         Rename-Item $staging (Split-Path $Destination -Leaf)
@@ -155,6 +175,8 @@ function Install-FerritePwsh
 {
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
+    $platform = Get-FerritePlatform
+
     # The latest stable release: from 7.7 on, PowerShell runs on .NET 11. It is checked again
     # after extraction anyway, because the version number alone does not guarantee it.
     $releases = Get-FerriteJson 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=30'
@@ -164,21 +186,22 @@ function Install-FerritePwsh
         $version = $null
         if (-not [version]::TryParse(($release.tag_name -replace '^v', ''), [ref]$version)) { continue }
         if ($version -lt [version]'7.7') { continue }
-        $asset = $release.assets | Where-Object { $_.name -like 'PowerShell-*-win-x64.zip' } | Select-Object -First 1
+        $asset = $release.assets | Where-Object { $_.name -like $platform.PwshAsset } | Select-Object -First 1
         if ($asset) { [pscustomobject]@{ Version = $version; Asset = $asset } }
     }
     $chosen = $candidates | Sort-Object Version -Descending | Select-Object -First 1
     if (-not $chosen)
     {
-        throw 'No stable PowerShell 7.7+ release with a win-x64 zip found on GitHub'
+        throw "No stable PowerShell 7.7+ release with a $($platform.PwshAsset) archive found on GitHub"
     }
 
     $destination = Join-Path $ToolsDir 'pwsh'
-    Install-FerritePortableZip -Uri $chosen.Asset.browser_download_url -Destination $destination `
+    Install-FerritePortableArchive -Uri $chosen.Asset.browser_download_url -Destination $destination `
         -Description "portable PowerShell $($chosen.Version)" -HashAlgorithm 'SHA256' `
         -ExpectedHash (Get-FerriteGitHubAssetHash $chosen.Asset)
 
-    $pwsh = Join-Path $destination 'pwsh.exe'
+    $pwsh = Join-Path $destination ('pwsh' + $platform.ExecutableSuffix)
+    Set-FerriteExecutable $pwsh
     if ((Get-FerritePwshRuntimeMajor $pwsh) -lt 11)
     {
         throw "The downloaded PowerShell $($chosen.Version) does not run on .NET 11"
@@ -190,7 +213,7 @@ function Resolve-FerriteHost
 {
     <#
         Returns $null if the current host is suitable, otherwise the path of a pwsh on .NET 11
-        to relaunch the script with: the system one, the one in porting\tools\pwsh, or one
+        to relaunch the script with: the system one, the one in porting/tools/pwsh, or one
         downloaded there for the purpose.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
@@ -199,10 +222,11 @@ function Resolve-FerriteHost
 
     Write-Host "This host ($($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion), .NET $([Environment]::Version)) cannot load Ferrite's assemblies: pwsh on .NET 11 is needed." -ForegroundColor Yellow
 
+    $platform = Get-FerritePlatform
     $candidates = @()
-    $system = Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $system = Get-Command 'pwsh' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($system) { $candidates += $system.Source }
-    $portable = Join-Path $ToolsDir 'pwsh\pwsh.exe'
+    $portable = [System.IO.Path]::Combine($ToolsDir, 'pwsh', 'pwsh' + $platform.ExecutableSuffix)
     if (Test-Path $portable) { $candidates += $portable }
 
     foreach ($candidate in $candidates)
@@ -257,44 +281,46 @@ function Resolve-FerriteRuntimeDir
 {
     <#
         Folder of Microsoft.NETCore.App 11.* to use as references: the one installed on the
-        system, then the portable one in porting\tools\dotnet, otherwise it is downloaded there.
+        system, then the portable one in porting/tools/dotnet, otherwise it is downloaded there.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
-    $roots = @(
-        (Join-Path $env:ProgramFiles 'dotnet\shared\Microsoft.NETCore.App'),
-        (Join-Path $ToolsDir 'dotnet\shared\Microsoft.NETCore.App')
-    )
+    $platform = Get-FerritePlatform
+    $roots = @($platform.DotnetRoots) + @(Join-Path $ToolsDir 'dotnet')
     foreach ($root in $roots)
     {
-        $found = Get-ChildItem $root -Directory -Filter '11.*' -ErrorAction SilentlyContinue |
+        if (-not $root) { continue }
+        $shared = [System.IO.Path]::Combine($root, 'shared', 'Microsoft.NETCore.App')
+        $found = Get-ChildItem $shared -Directory -Filter '11.*' -ErrorAction SilentlyContinue |
                 Sort-Object { [version]($_.Name -replace '-.*$', '') } -Descending |
                 Select-Object -First 1 -ExpandProperty FullName
         if ($found) { return $found }
     }
 
-    Write-Host 'Microsoft.NETCore.App 11 runtime not found on the system nor in porting\tools.' -ForegroundColor Yellow
+    Write-Host 'Microsoft.NETCore.App 11 runtime not found on the system nor in porting/tools.' -ForegroundColor Yellow
     $metadata = Get-FerriteJson 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json'
     $latest = [string]$metadata.'latest-runtime'
     $release = $metadata.releases | Where-Object { $_.runtime -and $_.runtime.version -eq $latest } | Select-Object -First 1
     $file = $null
     if ($release)
     {
-        $file = $release.runtime.files | Where-Object { $_.rid -eq 'win-x64' -and $_.name -like '*.zip' } | Select-Object -First 1
+        $file = $release.runtime.files |
+                Where-Object { $_.rid -eq $platform.Rid -and $_.name -like $platform.RuntimeArchive } |
+                Select-Object -First 1
     }
     if (-not $file)
     {
-        throw "No win-x64 zip for .NET runtime $latest in the release metadata"
+        throw "No $($platform.Rid) archive ($($platform.RuntimeArchive)) for .NET runtime $latest in the release metadata"
     }
 
     $destination = Join-Path $ToolsDir 'dotnet'
-    Install-FerritePortableZip -Uri $file.url -Destination $destination -Description "portable .NET runtime $latest" `
+    Install-FerritePortableArchive -Uri $file.url -Destination $destination -Description "portable .NET runtime $latest" `
         -HashAlgorithm 'SHA512' -ExpectedHash ([string]$file.hash).ToUpperInvariant()
 
-    $found = Join-Path $destination "shared\Microsoft.NETCore.App\$latest"
+    $found = [System.IO.Path]::Combine($destination, 'shared', 'Microsoft.NETCore.App', $latest)
     if (-not (Test-Path $found))
     {
-        throw "The downloaded .NET runtime has no shared\Microsoft.NETCore.App\$latest folder"
+        throw "The downloaded .NET runtime has no shared/Microsoft.NETCore.App/$latest folder"
     }
     return $found
 }
@@ -302,30 +328,32 @@ function Resolve-FerriteRuntimeDir
 function Resolve-FerriteDepotDownloader
 {
     <#
-        Path of DepotDownloader.exe in porting\tools\depotdownloader, downloaded there from the
-        latest GitHub release when missing. The Windows build is self-contained: it needs no
-        .NET runtime of its own.
+        Path of DepotDownloader in porting/tools/depotdownloader, downloaded there from the
+        latest GitHub release when missing. The build for each platform is self-contained: it
+        needs no .NET runtime of its own.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
+    $platform = Get-FerritePlatform
     $destination = Join-Path $ToolsDir 'depotdownloader'
-    $exe = Join-Path $destination 'DepotDownloader.exe'
+    $exe = Join-Path $destination ('DepotDownloader' + $platform.ExecutableSuffix)
     if (Test-Path $exe) { return $exe }
 
     $release = Get-FerriteJson 'https://api.github.com/repos/SteamRE/DepotDownloader/releases/latest'
-    $asset = $release.assets | Where-Object { $_.name -eq 'DepotDownloader-windows-x64.zip' } | Select-Object -First 1
+    $asset = $release.assets | Where-Object { $_.name -eq $platform.DepotDownloaderAsset } | Select-Object -First 1
     if (-not $asset)
     {
-        throw "No DepotDownloader-windows-x64.zip in the DepotDownloader release $($release.tag_name)"
+        throw "No $($platform.DepotDownloaderAsset) in the DepotDownloader release $($release.tag_name)"
     }
 
-    Install-FerritePortableZip -Uri $asset.browser_download_url -Destination $destination `
+    Install-FerritePortableArchive -Uri $asset.browser_download_url -Destination $destination `
         -Description "DepotDownloader $($release.tag_name)" -HashAlgorithm 'SHA256' `
         -ExpectedHash (Get-FerriteGitHubAssetHash $asset)
 
     if (-not (Test-Path $exe))
     {
-        throw "The downloaded DepotDownloader has no DepotDownloader.exe"
+        throw "The downloaded DepotDownloader has no $(Split-Path $exe -Leaf)"
     }
+    Set-FerriteExecutable $exe
     return $exe
 }

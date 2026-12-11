@@ -1,20 +1,22 @@
 <#
 .SYNOPSIS
     Downloads the server assemblies the Ferrite converters compile and check against, into
-    porting\sdk.
+    porting/sdk.
 
 .DESCRIPTION
-    Not a script to run: Convert-PluginToFerrite.ps1 and Convert-ExtensionToFerrite.ps1
-    dot-source it from the lib folder, after lib\FerriteToolchain.ps1, and only once the
-    script runs on pwsh with .NET 11.
+    Not a script to run: the converters in this folder dot-source it, after
+    FerriteToolchain.ps1, and only once the script runs on pwsh with .NET 11.
 
-    Two SDKs, each in its own folder under porting\sdk:
+    <platform> is the server's, not the one the converter runs on: both are downloaded the same
+    way from Windows and from Linux.
 
-      ferrite-<platform>\   the new-engine branch of the Rust dedicated server (Steam app
+    Two SDKs, each in its own folder under porting/sdk:
+
+      ferrite-<platform>/   the new-engine branch of the Rust dedicated server (Steam app
                             258550), DLLs of bin only, plus the Ferrite build of Oxide from
                             downloads.oxidemod.com extracted over it. Both converters need it.
-      unity-<platform>\     the public branch of the same app, DLLs of
-                            RustDedicated_Data\Managed only, plus the Unity build of Oxide
+      unity-<platform>/     the public branch of the same app, DLLs of
+                            RustDedicated_Data/Managed only, plus the Unity build of Oxide
                             (release branch) extracted over it. Only the extension converter
                             needs it, to see what the original types were: an extension
                             compiled for Unity cites Oxide for Unity too (its Newtonsoft
@@ -55,7 +57,9 @@ function Get-FerriteOxideDir
         if (Test-Path (Join-Path $candidate 'Oxide.Core.dll')) { return (Resolve-Path $candidate).Path }
     }
 
-    $found = Get-ChildItem $FerriteRoot -Recurse -Filter 'Oxide.Core.dll' -File -ErrorAction SilentlyContinue |
+    # -Force: on Linux a folder whose name starts with a dot is hidden, and the Oxide package
+    # puts Oxide in oxide/.oxide.
+    $found = Get-ChildItem $FerriteRoot -Recurse -Force -Filter 'Oxide.Core.dll' -File -ErrorAction SilentlyContinue |
             Select-Object -First 1
     if ($found) { return $found.DirectoryName }
     return $null
@@ -142,7 +146,7 @@ function Install-FerriteOxidePackage
 function Resolve-FerriteServerSdk
 {
     <#
-        Root of the Ferrite SDK in porting\sdk\ferrite-<platform>: bin with the server DLLs and
+        Root of the Ferrite SDK in porting/sdk/ferrite-<platform>: bin with the server DLLs and
         the Oxide folder. Downloaded when missing, refreshed with -Update.
     #>
     param(
@@ -153,7 +157,7 @@ function Resolve-FerriteServerSdk
     )
 
     $root = Join-Path $SdkDir "ferrite-$Platform"
-    $engine = Join-Path $root 'bin\Ferrite.Engine.dll'
+    $engine = [System.IO.Path]::Combine($root, 'bin', 'Ferrite.Engine.dll')
 
     $synced = $false
     if ($Update -or -not (Test-Path $engine))
@@ -162,7 +166,7 @@ function Resolve-FerriteServerSdk
             -Destination $root -FileRegex '^bin[\\/][^\\/]+\.dll$'
         if (-not (Test-Path $engine))
         {
-            throw "The Steam download left no bin\Ferrite.Engine.dll in $root"
+            throw "The Steam download left no bin/Ferrite.Engine.dll in $root"
         }
         $synced = $true
     }
@@ -183,7 +187,7 @@ function Resolve-FerriteServerSdk
 function Resolve-UnityServerSdk
 {
     <#
-        RustDedicated_Data\Managed of the Unity SDK in porting\sdk\unity-<platform>, with the
+        RustDedicated_Data/Managed of the Unity SDK in porting/sdk/unity-<platform>, with the
         DLLs of the public branch and Oxide for Unity. Downloaded when missing, refreshed with
         -Update.
     #>
@@ -195,7 +199,7 @@ function Resolve-UnityServerSdk
     )
 
     $root = Join-Path $SdkDir "unity-$Platform"
-    $managed = Join-Path $root 'RustDedicated_Data\Managed'
+    $managed = [System.IO.Path]::Combine($root, 'RustDedicated_Data', 'Managed')
 
     $synced = $false
     if ($Update -or -not (Test-Path (Join-Path $managed 'UnityEngine.CoreModule.dll')))
@@ -204,7 +208,7 @@ function Resolve-UnityServerSdk
             -Destination $root -FileRegex '^RustDedicated_Data[\\/]Managed[\\/][^\\/]+\.dll$'
         if (-not (Test-Path (Join-Path $managed 'UnityEngine.CoreModule.dll')))
         {
-            throw "The Steam download left no RustDedicated_Data\Managed\UnityEngine.CoreModule.dll in $root"
+            throw "The Steam download left no RustDedicated_Data/Managed/UnityEngine.CoreModule.dll in $root"
         }
         $synced = $true
     }
@@ -217,7 +221,7 @@ function Resolve-UnityServerSdk
         Install-FerriteOxidePackage -Root $root -Platform $Platform -Branch 'release' -Description 'Oxide for Unity'
         if (-not (Test-Path $oxideReferences))
         {
-            throw "The Oxide package left no RustDedicated_Data\Managed\Oxide.References.dll in $root"
+            throw "The Oxide package left no RustDedicated_Data/Managed/Oxide.References.dll in $root"
         }
     }
 

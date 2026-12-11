@@ -12,18 +12,22 @@ Guidance for Claude Code when working in this repository.
 ## What this project is
 
 PowerShell scripts that port Oxide plugins (`.cs`) and extensions (`Oxide.Ext.*.dll`) written
-for Unity-based Rust to Ferrite, the .NET 11 engine of the Rust dedicated server. `README.md`
-is the user documentation, `README.it.md` its Italian translation; each script documents itself
-(`-Help`).
+for Unity-based Rust to Ferrite, the .NET 11 engine of the Rust dedicated server. They run on
+Windows x64 and on x86_64 glibc Linux. `README.md` is the user documentation, `README.it.md`
+its Italian translation; each script documents itself (`-Help`).
 
 | File | Role |
 |---|---|
-| `Convert-PluginToFerrite.ps1` | plugin converter (Roslyn engine in a C# here-string) |
-| `Convert-ExtensionToFerrite.ps1` | extension converter (Mono.Cecil engine in a C# here-string) |
-| `lib/FerriteToolchain.ps1` | finds or downloads pwsh on .NET 11, the .NET 11 runtime, DepotDownloader; relaunches the converter under the right pwsh. Must stay runnable on Windows PowerShell 5.1 |
-| `lib/FerriteSdk.ps1` | downloads the server assemblies into `porting/sdk`: Rust `new-engine` and `public` DLLs from Steam (DepotDownloader, file list), Oxide for Ferrite (`ferrite` branch) and Oxide for Unity (`release` branch) from `downloads.oxidemod.com`. The Unity SDK needs Oxide: without it the extension converter cannot resolve Oxide-for-Unity types such as `HashSetConverter` |
-| `lib/FerriteModFixHost.ps1` | loads Ferrite's `Ferrite.Mods.Fix.dll` in an isolated load context, away from pwsh's own Roslyn |
-| `.github/workflows/release.yml` | on every pushed tag, zips the scripts, `lib`, `README.md` and `README.it.md` into a GitHub release, deleting any earlier release of the same tag first |
+| `Convert-PluginToFerrite.ps1`, `Convert-ExtensionToFerrite.ps1` | Windows launchers: run the script of the same name in `common` with `@args`. Must stay runnable on Windows PowerShell 5.1 |
+| `Convert-PluginToFerrite.sh`, `Convert-ExtensionToFerrite.sh` | Linux launchers: source `linux/bootstrap.sh`, turn GNU-style options into PowerShell parameters, show the help without preparing anything, otherwise exec pwsh on the script of the same name in `common` |
+| `common/Convert-PluginToFerrite.ps1` | plugin converter: parameters, help, steps. Its engine is `common/FerritePluginFixer.cs` (Roslyn); the shim types it appends are `common/shims/*.cs` |
+| `common/Convert-ExtensionToFerrite.ps1` | extension converter. Its engine is `common/UnityToFerritePatcher.cs` (Mono.Cecil) |
+| `common/FerriteToolchain.ps1` | finds or downloads pwsh on .NET 11, the .NET 11 runtime, DepotDownloader; relaunches the converter under the right pwsh. Takes what is platform-specific from `Get-FerritePlatform` |
+| `common/FerriteSdk.ps1` | downloads the server assemblies into `porting/sdk`: Rust `new-engine` and `public` DLLs from Steam (DepotDownloader, file list), Oxide for Ferrite (`ferrite` branch) and Oxide for Unity (`release` branch) from `downloads.oxidemod.com`. The Unity SDK needs Oxide: without it the extension converter cannot resolve Oxide-for-Unity types such as `HashSetConverter` |
+| `common/FerriteModFixHost.ps1` | loads Ferrite's `Ferrite.Mods.Fix.dll` in an isolated load context (`common/FerriteModFixContext.cs`), away from pwsh's own Roslyn |
+| `win/FerritePlatform.ps1`, `linux/FerritePlatform.ps1` | `Get-FerritePlatform` (rid, download asset names, .NET search folders) and `Set-FerriteExecutable`; the converters dot-source the one for the running system |
+| `linux/bootstrap.sh` | installs the missing system libraries with apt-get, dnf, yum, zypper or pacman, and portable pwsh 7.7+ into `porting/tools/pwsh` |
+| `.github/workflows/release.yml` | on every pushed tag, zips the launchers, `common`, `win`, `linux`, `README.md` and `README.it.md` into a GitHub release, deleting any earlier release of the same tag first |
 | `.github/release-notes.md` | the part of the GitHub release description that is the same for every version |
 | `.github/changelog/vX.Y.Z.md` | what is new in one version: the annotated tag message, and the top of that release's description |
 
@@ -50,9 +54,20 @@ development are being finished; keep the two, and any announcement, saying the s
   getting started, requirements, status, support): do not put version-specific content there.
   The user creates the tag with `git tag -a vX.Y.Z -F .github/changelog/vX.Y.Z.md` and pushes
   it; the release workflow publishes the changelog of the tag followed by release-notes.md.
-- The converters must keep parsing on Windows PowerShell 5.1 up to the relaunch: no `??`,
-  ternaries or `&&`. Defaults that use `$PSScriptRoot` are computed after the `param` block,
-  because 5.1 leaves it empty in parameter defaults.
+- The root `.ps1` launchers, the converters in `common`, `common/FerriteToolchain.ps1` and
+  `win/FerritePlatform.ps1` must keep parsing on Windows PowerShell 5.1 up to the relaunch: no
+  `??`, ternaries or `&&`. Defaults that use `$PSScriptRoot` are computed after the `param`
+  block, because 5.1 leaves it empty in parameter defaults. `$IsLinux` is undefined on 5.1,
+  which reads as Windows.
+- Code in `common` runs on both systems: build paths with `Join-Path` or
+  `[System.IO.Path]::Combine`, never with `\` literals, and pass `-Force` to a recursive
+  `Get-ChildItem` that must see dot-folders (Linux hides them). Everything platform-specific
+  goes in `win/` or `linux/`.
+- `.sh` files keep LF line endings (`.gitattributes`) and the executable bit in git
+  (`git update-index --chmod=+x`). `linux/bootstrap.sh` runs under `set -euo pipefail`: no
+  `grep -q` at the end of a pipe (SIGPIPE), read the input into a variable first.
+- Commands that only inform (`-Help`) change nothing on the system: no package installed, no
+  download. The converters answer `-Help` before resolving the toolchain; keep it that way.
 - In comment-based help, no line may start with a dot followed by a letter: Get-Help would
   drop the whole help. The `.\` that opens each example is safe.
 - Keep files plain ASCII where possible (not `README.it.md`, which needs Italian accents).

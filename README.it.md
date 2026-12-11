@@ -7,8 +7,11 @@ estensioni (`.dll`) di Oxide e Carbon scritti per Rust basato su Unity.
 
 - Ogni file viene corretto, verificato sugli assembly di Ferrite e scritto in una cartella a
   parte, pronto da copiare sul server.
+- Gli script funzionano su **Windows** e su **Linux**, con gli stessi parametri e gli stessi
+  risultati.
 - Tutto quello che serve agli script viene cercato nel sistema o scaricato al primo utilizzo,
-  come copia portatile dentro la cartella del progetto.
+  come copia portatile dentro la cartella del progetto. Su Linux, le poche librerie di sistema
+  che mancano vengono installate con il gestore di pacchetti della distribuzione.
 
 > **Stato:** Ferrite e i suoi framework di modding sono in pieno sviluppo, e lo è anche questo
 > progetto.
@@ -23,14 +26,17 @@ estensioni (`.dll`) di Oxide e Carbon scritti per Rust basato su Unity.
 - [Avvio rapido](#avvio-rapido)
 - [Struttura del progetto](#struttura-del-progetto)
 - [Configurazione automatica](#configurazione-automatica)
+  - [Pacchetti di sistema su Linux](#pacchetti-di-sistema-su-linux)
   - [Strumenti](#strumenti)
   - [SDK del server](#sdk-del-server)
-  - [Usare un proprio server](#usare-un-proprio-server)
+  - [Usare invece un proprio server](#usare-invece-un-proprio-server)
 - [Convertire le estensioni](#convertire-le-estensioni)
 - [Convertire i plugin](#convertire-i-plugin)
   - [Leggere il riepilogo](#leggere-il-riepilogo)
   - [A cosa serve -ExtensionDir](#a-cosa-serve--extensiondir)
 - [Procedura completa](#procedura-completa)
+  - [Tutto in cartelle a scelta](#tutto-in-cartelle-a-scelta)
+  - [Convertire su un server Linux](#convertire-su-un-server-linux)
 - [Parametri](#parametri)
 - [Carbon](#carbon)
 - [Limitazioni](#limitazioni)
@@ -49,7 +55,7 @@ Quando Oxide carica un plugin su Ferrite:
 
 - esegue il correttore ufficiale di Ferrite (ModFix) in **modalità ridotta**;
 - in pratica, questa aggiunge solo `using Ferrite;` accanto a `using UnityEngine;`;
-- un plugin che ha bisogno di qualcosa in più sul server non compila.
+- un plugin che ha bisogno di qualcosa in più non compila sul server.
 
 I casi più comuni:
 
@@ -72,15 +78,16 @@ I casi più comuni:
   server dice `ModFix couldn't check this file, which is compiled as it is`: a parte il
   `using Ferrite;` aggiunto da Oxide, il plugin viene compilato senza nessuna correzione.
 
-Questi script colmano il vuoto:
+Questi script colmano il vuoto. Ognuno è disponibile come `.ps1` per Windows e come `.sh` per
+Linux:
 
-- **`Convert-PluginToFerrite.ps1`**, per i sorgenti dei plugin (`.cs`):
+- **`Convert-PluginToFerrite`**, per i sorgenti dei plugin (`.cs`):
   - esegue ModFix in **modalità completa**, poi corregge quello che ModFix non sa fare;
   - compila il plugin su Ferrite come fa Oxide sul server, e parte dagli errori del compilatore,
     quindi corregge anche i file su cui ModFix ha rinunciato;
   - ricostruisce dentro il plugin i tipi Unity che mancano a Ferrite;
   - segnala quello che resta.
-- **`Convert-ExtensionToFerrite.ps1`**, per le estensioni compilate (`Oxide.Ext.*.dll`), che
+- **`Convert-ExtensionToFerrite`**, per le estensioni compilate (`Oxide.Ext.*.dll`), che
   hanno lo stesso problema e non si caricano:
   - riscrive il binario con Mono.Cecil, così ogni riferimento a Unity punta al gemello Ferrite;
   - controlla che ogni riferimento si risolva;
@@ -93,16 +100,23 @@ Questi script colmano il vuoto:
 
 ## Requisiti
 
-- Windows 10 o 11, x64.
+- Uno tra:
+  - **Windows** 10 o 11, x64;
+  - **Linux** x86_64 con glibc e bash: Debian, Ubuntu, Fedora, RHEL e le sue ricompilazioni
+    (Rocky, Alma), openSUSE, Arch, e le distribuzioni basate su queste.
 - Una connessione internet al primo utilizzo.
 - Circa 500 MB di spazio libero per gli strumenti e l'SDK del server.
+- Su Linux, solo la prima volta: root o `sudo`, se manca qualche libreria di sistema (vedi
+  [Pacchetti di sistema su Linux](#pacchetti-di-sistema-su-linux)).
 
 Non c'è niente da installare a mano:
 
 - PowerShell 7 su .NET 11 e il runtime .NET 11 vengono usati se presenti e scaricati altrimenti
   (vedi [Configurazione automatica](#configurazione-automatica));
-- gli script si possono avviare anche da Windows PowerShell 5.1: si rilanciano da soli con il
-  PowerShell giusto.
+- su Windows gli script si possono avviare anche da Windows PowerShell 5.1: si rilanciano da
+  soli con il PowerShell giusto;
+- su Linux i lanciatori `.sh` installano le librerie di sistema mancanti e PowerShell prima di
+  partire.
 
 ## Come ottenere gli script
 
@@ -114,11 +128,18 @@ repository:
 git clone https://github.com/scalbox/rust-ferrite-port.git
 ```
 
-Windows segna i file di uno zip scaricato come provenienti da internet, e PowerShell potrebbe
-rifiutarsi di eseguirli. Sbloccali una volta, dalla cartella estratta:
+Su **Windows**, i file di uno zip scaricato vengono segnati come provenienti da internet, e
+PowerShell potrebbe rifiutarsi di eseguirli. Sbloccali una volta, dalla cartella estratta:
 
 ```powershell
 Get-ChildItem -Recurse | Unblock-File
+```
+
+Su **Linux**, `unzip` mantiene eseguibili i lanciatori. Se hanno perso il permesso (dopo una
+copia passata da Windows, per esempio), ridaglielo dalla cartella estratta:
+
+```bash
+chmod +x Convert-ExtensionToFerrite.sh Convert-PluginToFerrite.sh
 ```
 
 Se puoi, tieni il progetto fuori dalle cartelle sincronizzate come Dropbox o OneDrive: la
@@ -126,7 +147,7 @@ cartella `porting` contiene alcune centinaia di MB di file scaricati.
 
 ## Avvio rapido
 
-Dalla cartella del progetto:
+Dalla cartella del progetto, su **Windows**:
 
 ```powershell
 # Prima le estensioni: i plugin che usano tipi delle estensioni vengono verificati su quelle convertite
@@ -136,19 +157,42 @@ pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -ExtensionDir porting\ferrite-dll
 ```
 
+Su **Linux**, lo stesso con i lanciatori `.sh`:
+
+```bash
+# Prima le estensioni: i plugin che usano tipi delle estensioni vengono verificati su quelle convertite
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions
+
+# Poi i plugin
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -ExtensionDir porting/ferrite-dll
+```
+
 Il primo avvio scarica quello che manca (strumenti e SDK del server) e lo dice. I file
-convertiti finiscono in `porting\ferrite-dll` e `porting\ferrite-plugins`.
+convertiti finiscono in `porting/ferrite-dll` e `porting/ferrite-plugins`.
 
 ## Struttura del progetto
 
 ```
 rust-ferrite-port/
-├── Convert-PluginToFerrite.ps1     convertitore dei plugin
-├── Convert-ExtensionToFerrite.ps1  convertitore delle estensioni
-├── lib/                            funzioni di supporto, incluse dai convertitori (non si avviano da sole)
+├── Convert-PluginToFerrite.ps1     convertitore dei plugin, lanciatore per Windows
+├── Convert-PluginToFerrite.sh      convertitore dei plugin, lanciatore per Linux
+├── Convert-ExtensionToFerrite.ps1  convertitore delle estensioni, lanciatore per Windows
+├── Convert-ExtensionToFerrite.sh   convertitore delle estensioni, lanciatore per Linux
+├── common/                         quello che i due sistemi hanno in comune (da non avviare direttamente)
+│   ├── Convert-PluginToFerrite.ps1     il convertitore dei plugin: parametri, guida, passaggi
+│   ├── Convert-ExtensionToFerrite.ps1  il convertitore delle estensioni: parametri, guida, passaggi
+│   ├── FerritePluginFixer.cs       motore C# del convertitore dei plugin (Roslyn)
+│   ├── UnityToFerritePatcher.cs    motore C# del convertitore delle estensioni (Mono.Cecil)
+│   ├── shims/                      i tipi Unity ricostruiti dentro i plugin, un .cs per gruppo
 │   ├── FerriteToolchain.ps1        trova o scarica pwsh, il runtime .NET, DepotDownloader
 │   ├── FerriteSdk.ps1              scarica gli assembly del server
-│   └── FerriteModFixHost.ps1       carica il correttore ufficiale di Ferrite in un contesto isolato
+│   ├── FerriteModFixHost.ps1       carica il correttore ufficiale di Ferrite in un contesto isolato
+│   └── FerriteModFixContext.cs     il contesto di caricamento che usa
+├── win/
+│   └── FerritePlatform.ps1         cosa scaricare e dove cercare su Windows
+├── linux/
+│   ├── FerritePlatform.ps1         cosa scaricare e dove cercare su Linux
+│   └── bootstrap.sh                installa le librerie di sistema mancanti e pwsh
 └── porting/                        creata al primo utilizzo, ignorata da git
     ├── ferrite-dll/                estensioni convertite (uscita predefinita)
     ├── ferrite-plugins/            plugin convertiti (uscita predefinita)
@@ -156,34 +200,57 @@ rust-ferrite-port/
     └── tools/                      strumenti portatili scaricati
 ```
 
-- La cartella `lib` deve restare accanto ai due convertitori.
-- Non modificare a mano i file in `porting\ferrite-*`: la conversione successiva li sovrascrive.
+- Avvia i convertitori dai lanciatori nella cartella del progetto. I due lanciatori di un
+  convertitore eseguono lo stesso script in `common`, con gli stessi parametri.
+- Le cartelle `common`, `win` e `linux` devono restare accanto ai lanciatori.
+- Non modificare a mano i file in `porting/ferrite-*`: la conversione successiva li sovrascrive.
   Modifica l'originale e riesegui lo script.
 
 ## Configurazione automatica
 
 - Ogni script cerca quello che gli serve e scarica solo quello che manca, in `porting`.
-- Nel sistema non viene installato niente.
-- Per ripartire da zero, cancella la cartella `porting\tools` o `porting\sdk`.
+- Nel sistema non viene installato niente, a parte le librerie di sistema di Linux descritte
+  sotto.
+- Per ripartire da zero, cancella la cartella `porting/tools` o `porting/sdk`.
+
+### Pacchetti di sistema su Linux
+
+PowerShell e .NET hanno bisogno di alcune librerie che la maggior parte delle distribuzioni ha,
+ma che a un sistema minimo o a un container possono mancare. A ogni avvio, tranne che per
+l'help, `linux/bootstrap.sh` controlla:
+
+- i comandi `curl`, `tar` e `gzip`, e i certificati delle CA;
+- le librerie ICU, OpenSSL (3 o 1.1), zlib, libstdc++ e libgcc.
+
+Se manca qualcosa, lo installa con il gestore di pacchetti che trova: `apt-get` (Debian,
+Ubuntu), `dnf` o `yum` (Fedora, RHEL, Rocky, Alma), `zypper` (openSUSE) o `pacman` (Arch).
+
+- Esegue il gestore di pacchetti direttamente se è root, altrimenti tramite `sudo`, che può
+  chiederti la password.
+- Quando non manca niente non installa niente e non chiede privilegi.
+- Se ICU non si può installare, .NET funziona senza, in modalità globalizzazione invariante: ai
+  convertitori non serve.
+- Alpine e gli altri sistemi basati su musl non sono supportati: DepotDownloader non ha una
+  build per loro.
 
 ### Strumenti
 
 | Strumento | Perché | Cercato in | Se manca |
 |---|---|---|---|
-| **PowerShell 7 su .NET 11** | gli script caricano gli assembly di Ferrite, che sono per `net11.0` | l'host corrente, `pwsh` nel sistema, `porting\tools\pwsh` | zip ufficiale di PowerShell (7.7 o successivo) da GitHub, con controllo SHA-256 |
-| **Runtime .NET 11** | i suoi assembly sono i riferimenti di base per compilare | `Program Files\dotnet`, `porting\tools\dotnet` | zip ufficiale Microsoft, con controllo SHA-512 |
-| **DepotDownloader** | scarica da Steam solo le DLL del server, non tutto il server | `porting\tools\depotdownloader` | ultima release da GitHub (nessun hash pubblicato) |
+| **PowerShell 7 su .NET 11** | gli script caricano gli assembly di Ferrite, che sono per `net11.0` | l'host corrente, `pwsh` nel sistema, `porting/tools/pwsh` | archivio ufficiale di PowerShell (7.7 o successivo) da GitHub, con controllo SHA-256: lo `.zip` su Windows, il `.tar.gz` su Linux |
+| **Runtime .NET 11** | i suoi assembly sono i riferimenti di base per compilare | `DOTNET_ROOT`; `Program Files\dotnet` su Windows; `/usr/share/dotnet`, `/usr/lib/dotnet`, `/usr/lib64/dotnet`, `/opt/dotnet`, `~/.dotnet` su Linux; poi `porting/tools/dotnet` | archivio ufficiale Microsoft, con controllo SHA-512 |
+| **DepotDownloader** | scarica da Steam solo le DLL del server, non tutto il server | `porting/tools/depotdownloader` | ultima release da GitHub, per Windows o per Linux (nessun hash pubblicato) |
 
 ### SDK del server
 
 I convertitori compilano e verificano sugli assembly veri del server. Vengono scaricati in
-`porting\sdk`:
+`porting/sdk`, allo stesso modo su Windows e su Linux:
 
 | SDK | Contenuto | Origine | Dimensione | Usato da |
 |---|---|---|---|---|
 | `ferrite-linux` | le DLL di `bin` dal branch `new-engine` del server dedicato di Rust | Steam (app 258550), anonimo | ~70 MB | entrambi gli script |
 | | la build di Oxide per Ferrite, estratta sopra | `downloads.oxidemod.com` (nessun hash pubblicato) | ~6 MB | entrambi gli script |
-| `unity-linux` | le DLL di `RustDedicated_Data\Managed` dal branch `public` | Steam (app 258550), anonimo | ~90 MB | solo lo script delle estensioni |
+| `unity-linux` | le DLL di `RustDedicated_Data/Managed` dal branch `public` | Steam (app 258550), anonimo | ~90 MB | solo lo script delle estensioni |
 | | la build di Oxide per Unity (branch `release`), estratta sopra | `downloads.oxidemod.com` (nessun hash pubblicato) | ~13 MB | solo lo script delle estensioni |
 
 - **Perché Oxide per Unity sta nell'SDK Unity:** un'estensione compilata per Unity cita anche
@@ -196,40 +263,67 @@ I convertitori compilano e verificano sugli assembly veri del server. Vengono sc
   aggiungi `-UpdateSdk` per aggiornarlo. Steam invia solo i file cambiati, e Oxide viene
   scaricato di nuovo.
 
+Su **Windows**:
+
 ```powershell
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -UpdateSdk
 ```
 
-Lo script dei plugin segue `-ServerPlatform`: con `-ServerPlatform Windows` usa invece un SDK
-`ferrite-windows`.
+Su **Linux**:
 
-### Usare un proprio server
+```bash
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -UpdateSdk
+```
+
+Lo script dei plugin segue `-ServerPlatform`, il sistema del server e non quello su cui gira lo
+script: con `-ServerPlatform Windows` usa invece un SDK `ferrite-windows`.
+
+### Usare invece un proprio server
 
 Per verificare su un server installato invece che sull'SDK scaricato, indica il server agli
 script. Per quello che fornisci tu non viene scaricato niente.
 
-```powershell
-# Un server Ferrite con Oxide installato: la cartella che contiene bin e oxide
-pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -FerriteRoot D:\Server
+Su **Windows**:
 
-# Lo script delle estensioni vuole anche la cartella Managed di un server Rust basato su Unity con Oxide installato
+```powershell
+# Le estensioni: un server Ferrite con Oxide installato (la cartella che contiene bin e oxide),
+# e la cartella Managed di un server Rust basato su Unity con Oxide installato
 pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions -FerriteRoot D:\Server -UnityManaged D:\UnityServer\RustDedicated_Data\Managed
+
+# I plugin: basta il server Ferrite
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -FerriteRoot D:\Server
+```
+
+Su **Linux**, per un server installato sulla stessa macchina:
+
+```bash
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions -FerriteRoot /home/rust/server -UnityManaged /home/rust/unity-server/RustDedicated_Data/Managed
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -FerriteRoot /home/rust/server
 ```
 
 ## Convertire le estensioni
+
+Su **Windows**:
 
 ```powershell
 pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions
 ```
 
+Su **Linux**:
+
+```bash
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions
+```
+
 Prende ogni `Oxide.Ext.*.dll` della cartella (non delle sottocartelle) e lo scrive, con lo
-stesso nome, in `porting\ferrite-dll`. Per ogni DLL lo script:
+stesso nome, in `porting/ferrite-dll`. Per ogni DLL lo script:
 
 1. Porta al livello principale i tipi che un offuscatore ha annidato dentro `<Module>`: Mono li
    accetta, .NET 11 rifiuta tutto il file.
 2. Fa puntare ogni riferimento a Unity al tipo Ferrite equivalente. I tipi Unity senza un
    gemello Ferrite diventano `System.Object`, e le chiamate che li usano non fanno più niente.
-3. Sposta i tipi della libreria di base che su .NET 11 stanno in un assembly diverso da Mono.
+3. Reindirizza i tipi della libreria di base che su .NET 11 stanno in un assembly diverso da
+   quello di Mono.
 4. Controlla che ogni riferimento a tipi e membri rimasto si risolva su Ferrite, Oxide e .NET 11.
 5. Aggiunge `IgnoresAccessChecksTo` dove l'estensione usa membri non pubblici del gioco: era
    compilata su un Assembly-CSharp reso pubblico, e .NET 11 applica le regole di accesso.
@@ -240,7 +334,7 @@ stesso nome, in `porting\ferrite-dll`. Per ogni DLL lo script:
 Nel riepilogo finale, la colonna **Degraded** conta le chiamate che non hanno un equivalente su
 Ferrite e non fanno più niente: il resto dell'estensione funziona, quelle funzioni no.
 
-Altri esempi:
+Altri esempi, su **Windows**:
 
 ```powershell
 # Tutte le estensioni di una cartella, scritte in un'altra cartella
@@ -254,17 +348,55 @@ pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions\Oxide
 
 # Ricontrolla le DLL convertite, senza scrivere niente
 pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path porting\ferrite-dll -VerifyOnly
+
+# Scrive l'estensione anche se restano riferimenti irrisolti: il codice che li usa fallisce quando viene eseguito
+pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions\Oxide.Ext.MyExtension.dll -AllowUnresolved
+
+# Le estensioni Unity rimaste su un server Ferrite installato, verificate su quel server
+pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Server\oxide\.oxide -FerriteRoot D:\Server -OutputPath D:\Patch
+```
+
+Lo stesso su **Linux**:
+
+```bash
+# Tutte le estensioni di una cartella, scritte in un'altra cartella
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions -OutputPath /home/rust/patch
+
+# Più cartelle insieme, separate da virgole
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions,/home/rust/more-extensions
+
+# Una sola estensione, in un file a scelta
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions/Oxide.Ext.MyExtension.dll -OutputPath /home/rust/patch/Oxide.Ext.MyExtension.dll
+
+# Ricontrolla le DLL convertite, senza scrivere niente
+./Convert-ExtensionToFerrite.sh -Path porting/ferrite-dll -VerifyOnly
+
+# Scrive l'estensione anche se restano riferimenti irrisolti: il codice che li usa fallisce quando viene eseguito
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions/Oxide.Ext.MyExtension.dll -AllowUnresolved
+
+# Le estensioni Unity rimaste su un server Ferrite installato, verificate su quel server
+./Convert-ExtensionToFerrite.sh -Path /home/rust/server/oxide/.oxide -FerriteRoot /home/rust/server -OutputPath /home/rust/patch
 ```
 
 ## Convertire i plugin
+
+Su **Windows**:
 
 ```powershell
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs
 ```
 
-Scrive `porting\ferrite-plugins\MyPlugin.cs`. Per ogni plugin lo script:
+Su **Linux**:
 
-1. Aggiunge `using Ferrite;` accanto a `using UnityEngine;`, come fa Oxide sul server.
+```bash
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs
+```
+
+Scrive `porting/ferrite-plugins/MyPlugin.cs`. Per ogni plugin lo script:
+
+1. Aggiunge `using Ferrite;` accanto a `using UnityEngine;`, come fa Oxide sul server, ma
+   all'inizio della riga (`using Ferrite; using UnityEngine;`): Oxide lo cerca solo lì, e
+   altrimenti lo aggiungerebbe una seconda volta.
 2. Esegue il correttore ufficiale di Ferrite (`ModFix.FixSource`), che riscrive i nomi
    `UnityEngine.*` qualificati in `Ferrite.*`.
 3. Compila il plugin su Ferrite e Oxide, con i riferimenti resi pubblici esattamente come fa
@@ -295,7 +427,8 @@ Scrive `porting\ferrite-plugins\MyPlugin.cs`. Per ogni plugin lo script:
    - `FindObjectsOfType(typeof(T))`;
    - `FileStorage.Store`;
    - le query di `PhysicsScene`.
-8. Ricostruisce dentro il plugin i tipi che Ferrite non ha affatto:
+8. Ricostruisce dentro il plugin i tipi che Ferrite non ha affatto (i loro sorgenti sono in
+   `common/shims`):
    - le sezioni dei form multipart e `DownloadHandlerScript`;
    - `NavMeshObstacle`;
    - la parte di `System.Drawing` usata dai plugin;
@@ -314,7 +447,7 @@ Il file convertito mantiene **le righe dell'originale ai loro numeri originali**
   commento che segna dove finisce l'originale;
 - lo script lo controlla e avvisa se non è così.
 
-Altri esempi:
+Altri esempi, su **Windows**:
 
 ```powershell
 # Più plugin insieme, separati da virgole
@@ -335,6 +468,46 @@ pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs
 
 # Un plugin che usa i tipi di un'estensione (per esempio un'interfaccia fornita dall'estensione)
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -ExtensionDir porting\ferrite-dll
+
+# Un plugin con '// Reference: MyLibrary': -Reference indica la DLL su cui compilare
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -Reference D:\Libraries\MyLibrary.dll
+
+# Plugin per un server che gira su Windows (al primo utilizzo viene scaricato un SDK ferrite-windows)
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -ServerPlatform Windows
+
+# Solo le correzioni di questo script, senza il correttore ufficiale di Ferrite
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -NoModFix
+```
+
+Lo stesso su **Linux**:
+
+```bash
+# Più plugin insieme, separati da virgole
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs,/home/rust/plugins/MyOtherPlugin.cs
+
+# Tutti i plugin di una cartella, non delle sottocartelle
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins
+
+# Tutti i plugin di una cartella e delle sottocartelle
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -Recurse
+
+# Tutti i plugin di una cartella, scritti in un'altra cartella
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -OutputPath /home/rust/ferrite/plugins
+
+# Un plugin che ne richiede un altro ('// Requires: MyLibrary')
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -With /home/rust/plugins/libraries/MyLibrary.cs
+
+# Un plugin che usa i tipi di un'estensione
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -ExtensionDir porting/ferrite-dll
+
+# Un plugin con '// Reference: MyLibrary'
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -Reference /home/rust/libraries/MyLibrary.dll
+
+# Plugin per un server che gira su Windows
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -ServerPlatform Windows
+
+# Solo le correzioni di questo script, senza il correttore ufficiale di Ferrite
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -NoModFix
 ```
 
 ### Leggere il riepilogo
@@ -360,7 +533,7 @@ MyThirdPlugin.cs    12                                               0      2
   - Chiama il ModFix di Ferrite in **modalità ridotta**: in pratica aggiunge `using Ferrite;` e
     poco altro.
   - Lavora in memoria, sul codice che compila: il file `.cs` sul disco resta com'è.
-- **Questo script**, `Convert-PluginToFerrite.ps1`, eseguito sul tuo PC: **modifica i plugin una
+- **Questo script**, `Convert-PluginToFerrite`, eseguito sul tuo PC: **modifica i plugin una
   volta**, prima che vadano sul server.
   - Chiama lo stesso ModFix di Ferrite in **modalità completa**, che cambia molto di più.
   - Aggiunge correzioni sue, che né Ferrite né Oxide fanno.
@@ -432,7 +605,7 @@ Sopra la tabella, un blocco che inizia con `=== MyPlugin.cs` dà il dettaglio di
 - L'SDK scaricato contiene solo Rust e Oxide, nessuna estensione di terzi.
 - Un plugin che usa i tipi di un'estensione senza di essa non compila.
 - Per questo `-ExtensionDir` passa le estensioni che girano davvero sul server, di solito quelle
-  convertite in `porting\ferrite-dll`.
+  convertite in `porting/ferrite-dll`.
 
 Con `-FerriteRoot` che punta a un server vero:
 
@@ -443,6 +616,8 @@ Con `-FerriteRoot` che punta a un server vero:
 
 ## Procedura completa
 
+Su **Windows**:
+
 ```powershell
 # 1. Le estensioni
 pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions
@@ -451,22 +626,101 @@ pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -With D:\Plugins\Libraries -ExtensionDir porting\ferrite-dll
 ```
 
+Su **Linux**:
+
+```bash
+# 1. Le estensioni
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions
+
+# 2. I plugin, verificati sulle estensioni appena convertite
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -With /home/rust/plugins/libraries -ExtensionDir porting/ferrite-dll
+```
+
 Poi, sul server:
 
-- il contenuto di `porting\ferrite-dll` va dove il server tiene le estensioni: la cartella di
+- il contenuto di `porting/ferrite-dll` va dove il server tiene le estensioni: la cartella di
   Oxide, accanto a `Oxide.Core.dll`, oppure `.aio-ferrite/extensions` sull'egg AIO Pterodactyl;
-- il contenuto di `porting\ferrite-plugins` va nella cartella dei plugin di Oxide.
+- il contenuto di `porting/ferrite-plugins` va nella cartella dei plugin di Oxide.
+
+Su Linux gli script possono girare anche sulla macchina stessa del server: vedi
+[Convertire su un server Linux](#convertire-su-un-server-linux).
+
+### Tutto in cartelle a scelta
+
+Di base tutto finisce nella cartella `porting` del progetto. Per tenere altrove i file
+convertiti, l'SDK del server e gli strumenti, indica tutti i percorsi nel comando:
+
+- `-Path`: i file originali da convertire, un file o una cartella, oppure più voci separate da
+  virgole;
+- `-OutputPath`: dove vengono scritti i file convertiti;
+- `-ExtensionDir`: le estensioni convertite al passo 1, su cui verificare i plugin;
+- `-SdkDir` e `-ToolsDir`: dove vengono scaricati l'SDK del server e gli strumenti, e dove
+  vengono cercati agli avvii successivi.
+
+Su **Windows**:
+
+```powershell
+# 1. Le estensioni
+pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Path D:\Extensions -OutputPath D:\Ferrite\output\ferrite-dll -SdkDir D:\Ferrite\output\sdk -ToolsDir D:\Ferrite\output\tools
+
+# 2. I plugin, verificati sulle estensioni appena convertite
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -OutputPath D:\Ferrite\output\ferrite-plugins -ExtensionDir D:\Ferrite\output\ferrite-dll -SdkDir D:\Ferrite\output\sdk -ToolsDir D:\Ferrite\output\tools
+```
+
+Su **Linux**:
+
+```bash
+# 1. Le estensioni
+./Convert-ExtensionToFerrite.sh -Path /home/rust/extensions -OutputPath /home/rust/ferrite/output/ferrite-dll -SdkDir /home/rust/ferrite/output/sdk -ToolsDir /home/rust/ferrite/output/tools
+
+# 2. I plugin, verificati sulle estensioni appena convertite
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -OutputPath /home/rust/ferrite/output/ferrite-plugins -ExtensionDir /home/rust/ferrite/output/ferrite-dll -SdkDir /home/rust/ferrite/output/sdk -ToolsDir /home/rust/ferrite/output/tools
+```
+
+Se Windows e Linux usano le stesse cartelle (per esempio Linux in WSL che lavora sul disco di
+Windows), dai a ogni sistema il suo `-ToolsDir`: gli strumenti sono compilati per un sistema e
+sull'altro non girano. L'SDK contiene solo DLL, uguali per entrambi, quindi un solo `-SdkDir`
+può servire a tutti e due.
+
+### Convertire su un server Linux
+
+Sulla macchina Linux di un server Ferrite con Oxide, gli script possono lavorare direttamente
+sulle cartelle del server:
+
+- `-FerriteRoot` verifica tutto sul server stesso, quindi per questo non viene scaricato niente,
+  e i plugin compilano sulle estensioni che il server ha davvero;
+- `-OutputPath` scrive i file convertiti dove Oxide li carica.
+
+Tieni gli originali Unity in una cartella a parte, fuori dal server: i file convertiti prendono
+il loro posto.
+
+```bash
+# 1. Le estensioni, scritte accanto a Oxide.Core.dll
+./Convert-ExtensionToFerrite.sh -Path /home/rust/unity/extensions -FerriteRoot /home/rust/server -OutputPath /home/rust/server/oxide/.oxide
+
+# 2. I plugin, verificati sul server e sulle estensioni appena scritte, nella cartella dei plugin di Oxide
+./Convert-PluginToFerrite.sh -Path /home/rust/unity/plugins -With /home/rust/unity/plugins/libraries -FerriteRoot /home/rust/server -OutputPath /home/rust/server/oxide/plugins
+```
+
+Oxide carica le estensioni solo all'avvio del server: riavvialo dopo il passo 1.
 
 ## Parametri
+
+I parametri sono gli stessi per il lanciatore `.ps1` e per quello `.sh` di ogni script.
+
+- I nomi non distinguono maiuscole e minuscole, e bastano le prime lettere quando nessun altro
+  parametro inizia allo stesso modo: `-outputpath` è `-OutputPath`, `-h` è `-Help`.
+- Su Linux i lanciatori `.sh` accettano anche lo stile GNU: `--output-path /x` o
+  `--output-path=/x` per `-OutputPath /x`, `--help` per `-Help`.
 
 | Parametro | Script | Significato |
 |---|---|---|
 | `-Path` | entrambi | file o cartelle da convertire; più voci separate da virgole |
-| `-OutputPath` | entrambi | dove scrivere; predefinito `porting\ferrite-dll` o `porting\ferrite-plugins` |
+| `-OutputPath` | entrambi | dove scrivere; predefinito `porting/ferrite-dll` o `porting/ferrite-plugins` |
 | `-FerriteRoot` | entrambi | un server Ferrite con Oxide, al posto dell'SDK scaricato |
-| `-SdkDir` | entrambi | dove scaricare l'SDK del server; predefinito `porting\sdk` |
+| `-SdkDir` | entrambi | dove scaricare l'SDK del server; predefinito `porting/sdk` |
 | `-UpdateSdk` | entrambi | aggiorna l'SDK scaricato prima di convertire |
-| `-ToolsDir` | entrambi | dove scaricare gli strumenti portatili; predefinito `porting\tools` |
+| `-ToolsDir` | entrambi | dove scaricare gli strumenti portatili; predefinito `porting/tools` |
 | `-RuntimeDir` | entrambi | una cartella del runtime .NET 11 da usare al posto di quella trovata in automatico |
 | `-Recurse` | plugin | con una cartella in `-Path`, include le sottocartelle |
 | `-With` | plugin | dove trovare i plugin dichiarati con `// Requires:` |
@@ -478,12 +732,22 @@ Poi, sul server:
 | `-VerifyOnly` | estensioni | analizza senza scrivere niente |
 | `-AllowUnresolved` | estensioni | scrive il file anche se restano riferimenti irrisolti |
 
-L'help completo di ogni script, con tutte le regole di correzione (in inglese):
+L'help completo di ogni script, con tutte le regole di correzione, su **Windows**:
 
 ```powershell
-pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Help
 pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Help
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Help
 ```
+
+Su **Linux**:
+
+```bash
+./Convert-ExtensionToFerrite.sh --help
+./Convert-PluginToFerrite.sh --help
+```
+
+L'help non cambia niente nel sistema: non installa pacchetti e non scarica niente, anche su
+Linux.
 
 ## Carbon
 
@@ -531,15 +795,18 @@ pwsh -NoProfile -File .\Convert-ExtensionToFerrite.ps1 -Help
 - **Funzioni sparite dal gioco.** Se il gioco non ha più una funzione, non c'è niente da
   convertire: per esempio un plugin che modifica la sperimentazione al banco di lavoro, che il
   gioco ha rimosso.
-- **Solo Windows.** Gli script e gli strumenti che scaricano sono per Windows x64. Il server su
-  cui girano i file convertiti può essere Linux o Windows.
+- **Sistemi supportati.** Gli script funzionano su Windows x64 e su Linux x86_64 con glibc.
+  macOS, i processori ARM e le distribuzioni basate su musl come Alpine non sono supportati. Il
+  server su cui girano i file convertiti può essere Linux o Windows, qualunque sia il sistema che
+  li converte.
 
 ## Release
 
 Ogni versione ha il suo tag git, `vMAJOR.MINOR.PATCH`. Ogni tag inviato a GitHub avvia il
 workflow `Release`, che:
 
-- impacchetta gli script, `lib` e i README in `rust-ferrite-port-<tag>.zip`;
+- impacchetta i lanciatori, le cartelle `common`, `win` e `linux` e i README in
+  `rust-ferrite-port-<tag>.zip`, un solo zip per entrambi i sistemi;
 - lo allega a una release GitHub con lo stesso nome;
 - scrive la descrizione della release: prima le novità di quella versione, da
   `.github/changelog/<tag>.md` (che è anche il messaggio del tag annotato), poi
