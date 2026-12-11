@@ -331,8 +331,37 @@ stesso nome, in `porting/ferrite-dll`. Per ogni DLL lo script:
    stessa chiamata che fa Oxide quando carica un'estensione.
 7. La carica davvero su .NET 11, per scoprire gli errori che emergono solo al caricamento.
 
-Nel riepilogo finale, la colonna **Degraded** conta le chiamate che non hanno un equivalente su
-Ferrite e non fanno più niente: il resto dell'estensione funziona, quelle funzioni no.
+Alla fine lo script stampa una tabella, una riga per estensione, e poi due tempi, in hh:mm:ss:
+
+```
+Extension                      Outcome Ferrite        Loading   Degraded
+---------                      ------- -------        -------   --------
+Oxide.Ext.MyExtension.dll      written accepted as is succeeded        0
+Oxide.Ext.MyOtherExtension.dll written accepted as is succeeded        3
+
+Conversion time: 00:00:04
+Total time:      00:00:31 (setup, downloads and conversion)
+```
+
+- **Outcome**: `written` quando la DLL convertita è stata scritta, `written, unresolved left`
+  quando `-AllowUnresolved` l'ha scritta con riferimenti ancora irrisolti, `not written` quando
+  i riferimenti irrisolti l'hanno fermata, `cannot convert` in caso di errori. Con
+  `-VerifyOnly`: `ready` o `not ready`.
+- **Ferrite**: il verdetto del correttore di Ferrite, il controllo che fa Oxide quando carica
+  l'estensione: `accepted as is`, `fixed at load` (cambierebbe ancora qualcosa), `refused` (il
+  server non la caricherà), `not checked`.
+- **Loading**: se il caricamento su .NET 11 è `succeeded` o `failed`.
+- **Degraded**: le chiamate che non hanno un equivalente su Ferrite e non fanno più niente: il
+  resto dell'estensione funziona, quelle funzioni no.
+- `Conversion time`: il tempo speso sulle DLL, dalla prima all'ultima. Con `-VerifyOnly`
+  diventa `Verification time`.
+- `Total time`: l'intera esecuzione. Conta anche la preparazione che precede le DLL: trovare o
+  scaricare gli strumenti e l'SDK, caricare Mono.Cecil e il correttore di Ferrite. Su Linux
+  parte dal launcher `.sh`, quindi conta anche l'installazione dei pacchetti di sistema
+  mancanti.
+
+Nessuno dei due tempi viene stampato quando lo script si ferma prima di lavorare sulle DLL: con
+l'help, con un parametro sbagliato, o con un `-Path` che non contiene nessuna DLL da convertire.
 
 Altri esempi, su **Windows**:
 
@@ -512,7 +541,7 @@ Lo stesso su **Linux**:
 
 ### Leggere il riepilogo
 
-Alla fine lo script stampa una tabella, una riga per plugin:
+Alla fine lo script stampa una tabella, una riga per plugin, e poi due tempi, in hh:mm:ss:
 
 ```
 Plugin           Fixes ModFix                              Approximate Errors
@@ -520,7 +549,20 @@ Plugin           Fixes ModFix                              Approximate Errors
 MyPlugin.cs          0                                               0      0
 MyOtherPlugin.cs     7 FER2002 x2, FER2003 x2, FER2004 x11           3      0
 MyThirdPlugin.cs    12                                               0      2
+
+Conversion time: 00:00:58
+Total time:      00:01:20 (setup, downloads and conversion)
 ```
+
+- `Conversion time`: il tempo speso sui plugin, dal primo all'ultimo.
+- `Total time`: l'intera esecuzione. Conta anche la preparazione che precede i plugin: trovare
+  o scaricare gli strumenti e l'SDK, rendere pubblici i riferimenti, caricare il correttore di
+  Ferrite. Su Linux parte dal launcher `.sh`, quindi conta anche l'installazione dei pacchetti
+  di sistema mancanti.
+
+Nessuno dei due tempi viene stampato quando lo script si ferma prima di lavorare sui plugin: con
+l'help, con un parametro sbagliato, o con un `-Path` che non contiene nessun plugin da
+convertire.
 
 **Chi modifica cosa.** Le parti in gioco sono tre, e solo due modificano il codice:
 
@@ -589,7 +631,8 @@ Nell'esempio:
 
 Sopra la tabella, un blocco che inizia con `=== MyPlugin.cs` dà il dettaglio di ogni plugin:
 
-- `Requires MyLibrary -> D:\Plugins\MyLibrary.cs`: i plugin richiesti usati per la verifica;
+- `Requires MyLibrary -> D:\Plugins\MyLibrary.cs`: i plugin richiesti usati per la verifica,
+  anche quelli che a loro volta richiedono (`Requires MyBase (through MyLibrary) -> ...`);
 - `ModFix Ferrite: FER2004 x11`: le regole applicate dal correttore di Ferrite;
 - `ModFix Ferrite, to review: ...`: quello che ha segnalato senza cambiarlo;
 - `ModFix couldn't check this file`: ha rinunciato al file. Le correzioni dello script vengono

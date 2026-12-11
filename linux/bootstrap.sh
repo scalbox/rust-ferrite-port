@@ -16,7 +16,8 @@
 #      porting/tools/pwsh; if none qualifies, it downloads the official portable PowerShell
 #      (7.7 or later) from GitHub into porting/tools/pwsh, checking its SHA-256.
 #
-# It leaves the path of pwsh in FERRITE_PWSH. FERRITE_ROOT must be the project folder.
+# It leaves the path of pwsh in FERRITE_PWSH, and in FERRITE_CONVERT_START the time it started,
+# from which the converters count their total time. FERRITE_ROOT must be the project folder.
 #
 # Kept as plain bash with the tools every distribution has (grep, sed, awk, sort): it runs
 # before anything else is there.
@@ -400,6 +401,12 @@ ferrite_resolve_pwsh() {
 }
 
 ferrite_prepare() {
+    # The total time the converters print at the end counts from here, so that installing what
+    # is missing is counted too: Unix time in milliseconds, read by FerriteToolchain.ps1.
+    if [ -z "${FERRITE_CONVERT_START:-}" ]; then
+        FERRITE_CONVERT_START="$(date +%s)000"
+        export FERRITE_CONVERT_START
+    fi
     if [ "$(uname -s)" != Linux ]; then
         ferrite_fail 'This launcher is for Linux: on Windows, use the .ps1 script of the same name.'
     fi

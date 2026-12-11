@@ -246,7 +246,8 @@ function Invoke-FerriteScriptInHost
     param(
         [Parameter(Mandatory = $true)] [string]$PwshPath,
         [Parameter(Mandatory = $true)] [string]$ScriptPath,
-        [Parameter(Mandatory = $true)] $Parameters
+        [Parameter(Mandatory = $true)] $Parameters,
+        [long]$RunStart = 0
     )
 
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath)
@@ -271,10 +272,80 @@ function Invoke-FerriteScriptInHost
 
     Write-Host "Relaunching with $PwshPath" -ForegroundColor Cyan
     Write-Host ''
-    # Out-Host: otherwise the child's output would become this function's return value, along
-    # with the exit code.
-    & $PwshPath @arguments | Out-Host
-    return $LASTEXITCODE
+    # The child counts its total time from this script's start. The variable is set only around
+    # the call: this process may be the user's own PowerShell, which must not keep it.
+    $previousStart = $env:FERRITE_CONVERT_START
+    if ($RunStart -gt 0) { $env:FERRITE_CONVERT_START = [string]$RunStart }
+    try
+    {
+        # Out-Host: otherwise the child's output would become this function's return value,
+        # along with the exit code.
+        & $PwshPath @arguments | Out-Host
+        $exitCode = $LASTEXITCODE
+    }
+    finally
+    {
+        $env:FERRITE_CONVERT_START = $previousStart
+    }
+    return $exitCode
+}
+
+function Get-FerriteRunStart
+{
+    <#
+        When the run started, in Unix milliseconds: now, or the start passed in
+        FERRITE_CONVERT_START by the Linux launcher (which first installs what is missing) or by
+        the script that relaunched this one.
+    #>
+    $now = Get-FerriteClock
+    $passed = [long]0
+    if ([long]::TryParse([string]$env:FERRITE_CONVERT_START, [ref]$passed) -and $passed -gt 0 -and $passed -le $now)
+    {
+        return $passed
+    }
+    return $now
+}
+
+function Get-FerriteClock
+{
+    <#
+        Now, in Unix milliseconds: the unit of the run's start.
+    #>
+    return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+function Format-FerriteDuration
+{
+    <#
+        A duration in milliseconds as hh:mm:ss.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [long]$Milliseconds
+    )
+
+    $duration = [TimeSpan]::FromMilliseconds([Math]::Max(0, $Milliseconds))
+    return ('{0:00}:{1:00}:{2:00}' -f [Math]::Floor($duration.TotalHours), $duration.Minutes, $duration.Seconds)
+}
+
+function Write-FerriteRunTimes
+{
+    <#
+        Prints, below the summary, the time spent on the files (conversion or verification) and
+        the time of the whole run, setup and downloads included, as hh:mm:ss.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [long]$RunStart,
+        [Parameter(Mandatory = $true)] [long]$WorkStart,
+        [Parameter(Mandatory = $true)] [long]$WorkEnd,
+        [Parameter(Mandatory = $true)] [string]$WorkName
+    )
+
+    $workLabel = $WorkName.Substring(0, 1).ToUpperInvariant() + $WorkName.Substring(1) + ' time:'
+    $totalLabel = 'Total time:'
+    $width = [Math]::Max($workLabel.Length, $totalLabel.Length)
+    Write-Host ('{0} {1}' -f $workLabel.PadRight($width), (Format-FerriteDuration ($WorkEnd - $WorkStart)))
+    Write-Host ('{0} {1} (setup, downloads and {2})' -f $totalLabel.PadRight($width),
+        (Format-FerriteDuration ((Get-FerriteClock) - $RunStart)), $WorkName)
 }
 
 function Resolve-FerriteRuntimeDir

@@ -158,7 +158,8 @@
     '// Requires: <Plugin>'. They are used only for verification: a plugin that requires
     another one does not compile without its types. Without -With, <Plugin>.cs is looked up in
     the plugin's own folder; when it is missing, errors on the required plugin's types are to
-    be ignored, and the script reports it.
+    be ignored, and the script reports it. What a required plugin requires in turn is looked
+    up the same way and joins the verification too.
 
 .PARAMETER Reference
     Extra DLLs to pass to the compiler, for plugins that declare '// Reference: <dll>'.
@@ -303,9 +304,10 @@ if (-not $OutputPath) { $OutputPath = [System.IO.Path]::Combine($projectRoot, 'p
 if (-not $ToolsDir) { $ToolsDir = [System.IO.Path]::Combine($projectRoot, 'porting', 'tools') }
 if (-not $SdkDir) { $SdkDir = [System.IO.Path]::Combine($projectRoot, 'porting', 'sdk') }
 
-# --help and /? are not PowerShell parameters, so they land in RemainingArguments: they are
-# taken for -Help, for whoever is used to them.
-if (@($RemainingArguments | Where-Object { $_ -in '--help', '--h', '/?' }).Count -gt 0) {
+# --help and /? are not PowerShell parameters: they are taken for -Help, for whoever is used to
+# them. --help lands in RemainingArguments; /? does not start with a dash, so PowerShell binds
+# it to -Path, the first positional parameter.
+if (@(@($RemainingArguments) + @($Path) | Where-Object { $_ -in '--help', '--h', '/?' }).Count -gt 0) {
     $Help = [switch]$true
 }
 
@@ -339,10 +341,11 @@ elseif ($IsMacOS) {
 }
 . ([System.IO.Path]::Combine($projectRoot, $platformFolder, 'FerritePlatform.ps1'))
 . (Join-Path $PSScriptRoot 'FerriteToolchain.ps1')
+$runStart = Get-FerriteRunStart
 $ToolsDir = [System.IO.Path]::GetFullPath($ToolsDir)
 $ferriteHost = Resolve-FerriteHost -ToolsDir $ToolsDir
 if ($ferriteHost) {
-    exit (Invoke-FerriteScriptInHost -PwshPath $ferriteHost -ScriptPath $PSCommandPath -Parameters $PSBoundParameters)
+    exit (Invoke-FerriteScriptInHost -PwshPath $ferriteHost -ScriptPath $PSCommandPath -Parameters $PSBoundParameters -RunStart $runStart)
 }
 
 # A comma-separated path arrives as a single string when the script is launched with
@@ -601,12 +604,70 @@ try {
 
     # A required plugin is fixed too before it joins the verification, otherwise its Unity
     # types do not resolve and every call between the two looks wrong. It is fixed only once
-    # per run, and it is not written.
+    # per run, and it is not written. What it requires in turn joins too, as on the server:
+    # a required plugin is checked with its own requirements, not alone.
     $requiredCache = @{}
+
+    function Find-RequiredPlugin([string]$name, [string]$fromPath) {
+        $path = $withIndex[$name]
+        if (-not $path) {
+            $candidate = Join-Path (Split-Path $fromPath -Parent) "$name.cs"
+            if (Test-Path $candidate) { $path = $candidate }
+        }
+        return $path
+    }
+
+    # The plugins a source requires, directly and through the ones it requires, each once:
+    # Name, Path (empty when not found), Through (the plugin that requires it, empty when direct).
+    function Get-RequiredPlugins([string]$text, [string]$path) {
+        $list = @()
+        $seen = @{}
+        $seen[$path] = $true
+        $pending = New-Object System.Collections.Queue
+        $pending.Enqueue(@($text, $path, ''))
+        while ($pending.Count -gt 0) {
+            $current = $pending.Dequeue()
+            foreach ($match in [regex]::Matches($current[0], '(?m)^\s*//\s*Requires:\s*(\w+)')) {
+                $name = $match.Groups[1].Value
+                $found = Find-RequiredPlugin $name $current[1]
+                $key = if ($found) { $found } else { "?$name" }
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = $true
+                $list += [pscustomobject]@{ Name = $name; Path = $found; Through = $current[2] }
+                if ($found) { $pending.Enqueue(@([System.IO.File]::ReadAllText($found), $found, $name)) }
+            }
+        }
+        return $list
+    }
+
+    # A required plugin, fixed with the sources of what it requires in turn. $stack holds the
+    # plugins being fixed above it, so that a circular requirement does not loop.
+    function Get-RequiredFix([string]$path, [string[]]$stack) {
+        if ($requiredCache.ContainsKey($path)) { return $requiredCache[$path] }
+        $text = [System.IO.File]::ReadAllText($path)
+        $own = @()
+        foreach ($item in (Get-RequiredPlugins $text $path)) {
+            if (-not $item.Path) { continue }
+            if ($stack -contains $item.Path) {
+                # A circular requirement: that plugin is being fixed above this one, so its
+                # source joins as it is.
+                $own += [System.IO.File]::ReadAllText($item.Path)
+            }
+            else {
+                $own += (Get-RequiredFix $item.Path ($stack + $path)).Text
+            }
+        }
+        $fixed = $fixer.Fix((Split-Path $path -Leaf), $text, [string[]]$own, -not $NoModFix)
+        $requiredCache[$path] = $fixed
+        return $fixed
+    }
 
     New-Item -ItemType Directory -Force $OutputPath | Out-Null
     $summary = @()
 
+    # The conversion time counts the plugins only: setup, downloads and loading the fixer are
+    # in the total time.
+    $workStart = Get-FerriteClock
     foreach ($source in $sources) {
         $fileName = Split-Path $source -Leaf
         Write-Host "=== $fileName" -ForegroundColor Cyan
@@ -615,27 +676,17 @@ try {
         $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
         $text = [System.IO.File]::ReadAllText($source)
 
-        # Sources of the required plugins, for verification only.
+        # Sources of the required plugins, and of what they require in turn, for verification only.
         $extra = @()
-        foreach ($match in [regex]::Matches($text, '(?m)^\s*//\s*Requires:\s*(\w+)')) {
-            $required = $match.Groups[1].Value
-            $requiredPath = $withIndex[$required]
-            if (-not $requiredPath) {
-                $candidate = Join-Path (Split-Path $source -Parent) "$required.cs"
-                if (Test-Path $candidate) { $requiredPath = $candidate }
-            }
-            if ($requiredPath) {
-                if (-not $requiredCache.ContainsKey($requiredPath)) {
-                    $requiredResult = $fixer.Fix((Split-Path $requiredPath -Leaf), [System.IO.File]::ReadAllText($requiredPath),
-                            [string[]]@(), -not $NoModFix)
-                    $requiredCache[$requiredPath] = $requiredResult
-                }
-                $requiredResult = $requiredCache[$requiredPath]
+        foreach ($item in (Get-RequiredPlugins $text $source)) {
+            $through = if ($item.Through) { " (through $($item.Through))" } else { '' }
+            if ($item.Path) {
+                $requiredResult = Get-RequiredFix $item.Path @($source)
                 $extra += $requiredResult.Text
-                Write-Host "    Requires $required -> $requiredPath (fixed for verification, errors of its own: $($requiredResult.Errors.Count))" -ForegroundColor DarkGray
+                Write-Host "    Requires $($item.Name)$through -> $($item.Path) (fixed for verification, errors of its own: $($requiredResult.Errors.Count))" -ForegroundColor DarkGray
             }
             else {
-                Write-Host "    Requires $required not found (use -With): errors on its types are expected." -ForegroundColor Yellow
+                Write-Host "    Requires $($item.Name)$through not found (use -With): errors on its types are expected." -ForegroundColor Yellow
             }
         }
 
@@ -678,6 +729,7 @@ try {
             Errors      = $result.Errors.Count
         }
     }
+    $workEnd = Get-FerriteClock
 
     $summary | Format-Table -AutoSize | Out-String -Width 220 | Write-Host
 }
@@ -685,4 +737,5 @@ finally {
     Close-FerriteModFix $modFixHost
 }
 
+Write-FerriteRunTimes -RunStart $runStart -WorkStart $workStart -WorkEnd $workEnd -WorkName 'conversion'
 exit $exitCode

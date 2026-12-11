@@ -325,8 +325,35 @@ name, to `porting/ferrite-dll`. For each DLL the script:
    makes when it loads an extension.
 7. Loads it for real on .NET 11, to catch the errors only loading reveals.
 
-In the final summary, the **Degraded** column counts the calls that have no Ferrite equivalent
-and became no-ops: the rest of the extension works, those functions do not.
+At the end the script prints a table, one row per extension, and then two times, as hh:mm:ss:
+
+```
+Extension                      Outcome Ferrite        Loading   Degraded
+---------                      ------- -------        -------   --------
+Oxide.Ext.MyExtension.dll      written accepted as is succeeded        0
+Oxide.Ext.MyOtherExtension.dll written accepted as is succeeded        3
+
+Conversion time: 00:00:04
+Total time:      00:00:31 (setup, downloads and conversion)
+```
+
+- **Outcome**: `written` when the converted DLL was written, `written, unresolved left` when
+  `-AllowUnresolved` wrote it with references still unresolved, `not written` when unresolved
+  references stopped it, `cannot convert` on errors. With `-VerifyOnly`: `ready` or `not ready`.
+- **Ferrite**: the verdict of Ferrite's fixer, the check Oxide runs when it loads the
+  extension: `accepted as is`, `fixed at load` (it would still change something), `refused`
+  (the server will not load it), `not checked`.
+- **Loading**: whether loading it on .NET 11 `succeeded` or `failed`.
+- **Degraded**: the calls that have no Ferrite equivalent and became no-ops: the rest of the
+  extension works, those functions do not.
+- `Conversion time`: the time spent on the DLLs, from the first to the last. With
+  `-VerifyOnly` it is `Verification time`.
+- `Total time`: the whole run. It also counts the setup before the DLLs: finding or
+  downloading the tools and the SDK, loading Mono.Cecil and Ferrite's fixer. On Linux it starts
+  with the `.sh` launcher, so installing missing system packages counts too.
+
+Neither time is printed when the script stops before working on the DLLs: with the help, a
+wrong parameter, or a `-Path` that holds no DLL to convert.
 
 More examples, on **Windows**:
 
@@ -503,7 +530,7 @@ The same on **Linux**:
 
 ### Reading the summary
 
-At the end the script prints a table, one row per plugin:
+At the end the script prints a table, one row per plugin, and then two times, as hh:mm:ss:
 
 ```
 Plugin           Fixes ModFix                              Approximate Errors
@@ -511,7 +538,18 @@ Plugin           Fixes ModFix                              Approximate Errors
 MyPlugin.cs          0                                               0      0
 MyOtherPlugin.cs     7 FER2002 x2, FER2003 x2, FER2004 x11           3      0
 MyThirdPlugin.cs    12                                               0      2
+
+Conversion time: 00:00:58
+Total time:      00:01:20 (setup, downloads and conversion)
 ```
+
+- `Conversion time`: the time spent on the plugins, from the first to the last.
+- `Total time`: the whole run. It also counts the setup before the plugins: finding or
+  downloading the tools and the SDK, publicising the references, loading Ferrite's fixer. On
+  Linux it starts with the `.sh` launcher, so installing missing system packages counts too.
+
+Neither time is printed when the script stops before working on the plugins: with the help, a
+wrong parameter, or a `-Path` that holds no plugin to convert.
 
 **Who changes what.** Three parties are involved, and only two of them change code:
 
@@ -576,7 +614,8 @@ In the example:
 
 Above the table, a block starting with `=== MyPlugin.cs` gives the detail of each plugin:
 
-- `Requires MyLibrary -> D:\Plugins\MyLibrary.cs`: the required plugins used for the check;
+- `Requires MyLibrary -> D:\Plugins\MyLibrary.cs`: the required plugins used for the check,
+  also those they require in turn (`Requires MyBase (through MyLibrary) -> ...`);
 - `ModFix Ferrite: FER2004 x11`: the rules Ferrite's fixer applied;
 - `ModFix Ferrite, to review: ...`: what it reported without changing it;
 - `ModFix couldn't check this file`: it gave up on the file. The script's own fixes still run;

@@ -187,7 +187,11 @@ namespace RustFerritePort
         {
             var result = new PluginFixResult();
             // Trailing blank lines do not count: nothing there can be the subject of an error.
-            var originalLines = CountLines(text.TrimEnd());
+            var inputLines = CountLines(text.TrimEnd());
+            // A plugin converted before already ends with the appended block: the original is
+            // only what is above its marker.
+            var inputMarker = text.LastIndexOf(AppendedMarker, StringComparison.Ordinal);
+            var originalLines = inputMarker >= 0 ? CountLines(text.Substring(0, inputMarker).TrimEnd()) : inputLines;
 
             if (!FerriteUsing.IsMatch(text) && FerriteUsingAfterUnity.IsMatch(text))
             {
@@ -212,7 +216,7 @@ namespace RustFerritePort
 
                 if (modFix.Changed)
                 {
-                    if (CountLines(modFix.Text.TrimEnd()) == originalLines)
+                    if (CountLines(modFix.Text.TrimEnd()) == inputLines)
                         text = modFix.Text;
                     else
                         result.Notes.Add("ModFix changes discarded: they would move line numbers");

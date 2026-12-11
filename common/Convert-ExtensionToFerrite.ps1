@@ -205,9 +205,10 @@ if (-not $OutputPath) { $OutputPath = [System.IO.Path]::Combine($projectRoot, 'p
 if (-not $ToolsDir) { $ToolsDir = [System.IO.Path]::Combine($projectRoot, 'porting', 'tools') }
 if (-not $SdkDir) { $SdkDir = [System.IO.Path]::Combine($projectRoot, 'porting', 'sdk') }
 
-# --help and /? are not PowerShell parameters, so they land in RemainingArguments: they are
-# taken for -Help, for whoever is used to them.
-if (@($RemainingArguments | Where-Object { $_ -in '--help', '--h', '/?' }).Count -gt 0) {
+# --help and /? are not PowerShell parameters: they are taken for -Help, for whoever is used to
+# them. --help lands in RemainingArguments; /? does not start with a dash, so PowerShell binds
+# it to -Path, the first positional parameter.
+if (@(@($RemainingArguments) + @($Path) | Where-Object { $_ -in '--help', '--h', '/?' }).Count -gt 0) {
     $Help = [switch]$true
 }
 
@@ -241,10 +242,11 @@ elseif ($IsMacOS) {
 }
 . ([System.IO.Path]::Combine($projectRoot, $platformFolder, 'FerritePlatform.ps1'))
 . (Join-Path $PSScriptRoot 'FerriteToolchain.ps1')
+$runStart = Get-FerriteRunStart
 $ToolsDir = [System.IO.Path]::GetFullPath($ToolsDir)
 $ferriteHost = Resolve-FerriteHost -ToolsDir $ToolsDir
 if ($ferriteHost) {
-    exit (Invoke-FerriteScriptInHost -PwshPath $ferriteHost -ScriptPath $PSCommandPath -Parameters $PSBoundParameters)
+    exit (Invoke-FerriteScriptInHost -PwshPath $ferriteHost -ScriptPath $PSCommandPath -Parameters $PSBoundParameters -RunStart $runStart)
 }
 
 # A comma-separated list arrives as a single string when the script is started with
@@ -386,6 +388,9 @@ $checkReferences = @($ferriteBin, $ferriteOxide)
 $summary = @()
 $exitCode = 0
 
+# The conversion (or verification) time counts the DLLs only: setup, downloads and loading
+# the tools are in the total time.
+$workStart = Get-FerriteClock
 try {
     foreach ($dll in $inputs) {
         $target = $outputs[$dll]
@@ -515,6 +520,10 @@ try {
 finally {
     Close-FerriteModFix $modFixHost
 }
+$workEnd = Get-FerriteClock
 
 $summary | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+$workName = 'conversion'
+if ($VerifyOnly) { $workName = 'verification' }
+Write-FerriteRunTimes -RunStart $runStart -WorkStart $workStart -WorkEnd $workEnd -WorkName $workName
 exit $exitCode
