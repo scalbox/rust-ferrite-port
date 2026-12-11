@@ -13,19 +13,25 @@
       - pwsh on .NET 11. The scripts load Ferrite's assemblies, which target net11.0, into their
         own process: a host on an older runtime cannot load them. When the script runs on a
         different host (Windows PowerShell 5.1, a pwsh on .NET 10, ...) a suitable pwsh is
-        looked for on the system, then in porting/tools/pwsh; if there is none, the official
-        PowerShell archive is downloaded from GitHub and the script is relaunched with it. On
-        Linux the launcher (Convert-*.sh) has already done this before starting the script.
+        looked for on the system, then in porting/tools/<rid>/pwsh; if there is none, the
+        official PowerShell archive is downloaded from GitHub and the script is relaunched with
+        it. On Linux the launcher (Convert-*.sh) has already done this before starting the
+        script.
       - the Microsoft.NETCore.App 11 runtime, whose assemblies are the base-library references
         for compiling. It is looked for where the platform installs .NET, then in
-        porting/tools/dotnet; if it is missing, the official Microsoft archive is downloaded.
+        porting/tools/<rid>/dotnet; if it is missing, the official Microsoft archive is
+        downloaded.
       - DepotDownloader, which fetches from Steam only the server DLLs the converters need
         (see FerriteSdk.ps1). It is downloaded from its GitHub releases into
-        porting/tools/depotdownloader.
+        porting/tools/<rid>/depotdownloader.
 
     All of them are portable: they are extracted into porting/tools and nothing is installed on
     the system. A download is checked against the hash its source publishes, when the source
     publishes one, before it is extracted.
+
+    <rid> is the system the converter runs on, win-x64 or linux-x64: each tool is built for one
+    system, so Windows and Linux working on the same project folder (WSL, dual boot, a network
+    share) keep their own copies and never replace each other's.
 
     This file must stay readable and runnable by Windows PowerShell 5.1: it is what relaunches
     the script when the host is not suitable. No ternary operators, no '??', no '&&'.
@@ -70,13 +76,43 @@ function Get-FerriteJson
     return Invoke-RestMethod -Uri $Uri -UseBasicParsing -Headers @{ 'User-Agent' = 'rust-ferrite-port' }
 }
 
+function Get-FerritePlatformToolsDir
+{
+    # Folder of the portable tools of the system the converter runs on: <ToolsDir>/<rid>.
+    param([Parameter(Mandatory = $true)] [string]$ToolsDir)
+
+    return (Join-Path $ToolsDir (Get-FerritePlatform).Rid)
+}
+
+function Remove-FerriteStaleStaging
+{
+    <#
+        Removes the staging folders (<destination>.partial-<process id>) that an interrupted
+        run left next to $Destination, but not those of a run still going on at the same time.
+        A folder that cannot be removed is left where it is: each run extracts into its own.
+    #>
+    param([Parameter(Mandatory = $true)] [string]$Destination)
+
+    $parent = Split-Path $Destination -Parent
+    $prefix = (Split-Path $Destination -Leaf) + '.partial'
+    Get-ChildItem $parent -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name.StartsWith($prefix) } |
+            ForEach-Object {
+                $owner = 0
+                if ($_.Name -match '-(\d+)$') { $owner = [int]$Matches[1] }
+                if ($owner -ne 0 -and $owner -ne $PID -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { return }
+                try { Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop } catch { }
+            }
+}
+
 function Install-FerritePortableArchive
 {
     <#
         Downloads a .zip or .tar.gz archive, checks its hash and extracts it into $Destination.
         It is extracted into a temporary folder next to it and renamed only at the end: an
         interrupted download never leaves a half-written folder that would look valid the next
-        time.
+        time. The temporary folder is named after the process, so that two runs started at the
+        same time do not extract into the same one.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$Uri,
@@ -93,7 +129,8 @@ function Install-FerritePortableArchive
     $parent = Split-Path $Destination -Parent
     New-Item -ItemType Directory -Force $parent | Out-Null
     $archive = Join-Path $parent ("download-{0}{1}" -f [guid]::NewGuid().ToString('N'), $extension)
-    $staging = "$Destination.partial"
+    $staging = "$Destination.partial-$PID"
+    Remove-FerriteStaleStaging -Destination $Destination
 
     Write-Host "Downloading $Description into $Destination ..." -ForegroundColor Cyan
     Write-Host "  from $Uri"
@@ -195,7 +232,7 @@ function Install-FerritePwsh
         throw "No stable PowerShell 7.7+ release with a $($platform.PwshAsset) archive found on GitHub"
     }
 
-    $destination = Join-Path $ToolsDir 'pwsh'
+    $destination = Join-Path (Get-FerritePlatformToolsDir $ToolsDir) 'pwsh'
     Install-FerritePortableArchive -Uri $chosen.Asset.browser_download_url -Destination $destination `
         -Description "portable PowerShell $($chosen.Version)" -HashAlgorithm 'SHA256' `
         -ExpectedHash (Get-FerriteGitHubAssetHash $chosen.Asset)
@@ -213,8 +250,8 @@ function Resolve-FerriteHost
 {
     <#
         Returns $null if the current host is suitable, otherwise the path of a pwsh on .NET 11
-        to relaunch the script with: the system one, the one in porting/tools/pwsh, or one
-        downloaded there for the purpose.
+        to relaunch the script with: the system one, the one in porting/tools/<rid>/pwsh, or
+        one downloaded there for the purpose.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
@@ -226,7 +263,7 @@ function Resolve-FerriteHost
     $candidates = @()
     $system = Get-Command 'pwsh' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($system) { $candidates += $system.Source }
-    $portable = [System.IO.Path]::Combine($ToolsDir, 'pwsh', 'pwsh' + $platform.ExecutableSuffix)
+    $portable = [System.IO.Path]::Combine((Get-FerritePlatformToolsDir $ToolsDir), 'pwsh', 'pwsh' + $platform.ExecutableSuffix)
     if (Test-Path $portable) { $candidates += $portable }
 
     foreach ($candidate in $candidates)
@@ -352,12 +389,14 @@ function Resolve-FerriteRuntimeDir
 {
     <#
         Folder of Microsoft.NETCore.App 11.* to use as references: the one installed on the
-        system, then the portable one in porting/tools/dotnet, otherwise it is downloaded there.
+        system, then the portable one in porting/tools/<rid>/dotnet, otherwise it is downloaded
+        there.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
     $platform = Get-FerritePlatform
-    $roots = @($platform.DotnetRoots) + @(Join-Path $ToolsDir 'dotnet')
+    $destination = Join-Path (Get-FerritePlatformToolsDir $ToolsDir) 'dotnet'
+    $roots = @($platform.DotnetRoots) + @($destination)
     foreach ($root in $roots)
     {
         if (-not $root) { continue }
@@ -384,7 +423,6 @@ function Resolve-FerriteRuntimeDir
         throw "No $($platform.Rid) archive ($($platform.RuntimeArchive)) for .NET runtime $latest in the release metadata"
     }
 
-    $destination = Join-Path $ToolsDir 'dotnet'
     Install-FerritePortableArchive -Uri $file.url -Destination $destination -Description "portable .NET runtime $latest" `
         -HashAlgorithm 'SHA512' -ExpectedHash ([string]$file.hash).ToUpperInvariant()
 
@@ -399,14 +437,14 @@ function Resolve-FerriteRuntimeDir
 function Resolve-FerriteDepotDownloader
 {
     <#
-        Path of DepotDownloader in porting/tools/depotdownloader, downloaded there from the
-        latest GitHub release when missing. The build for each platform is self-contained: it
-        needs no .NET runtime of its own.
+        Path of DepotDownloader in porting/tools/<rid>/depotdownloader, downloaded there from
+        the latest GitHub release when missing. The build for each platform is self-contained:
+        it needs no .NET runtime of its own.
     #>
     param([Parameter(Mandatory = $true)] [string]$ToolsDir)
 
     $platform = Get-FerritePlatform
-    $destination = Join-Path $ToolsDir 'depotdownloader'
+    $destination = Join-Path (Get-FerritePlatformToolsDir $ToolsDir) 'depotdownloader'
     $exe = Join-Path $destination ('DepotDownloader' + $platform.ExecutableSuffix)
     if (Test-Path $exe) { return $exe }
 

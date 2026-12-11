@@ -237,9 +237,14 @@ Ubuntu), `dnf` o `yum` (Fedora, RHEL, Rocky, Alma), `zypper` (openSUSE) o `pacma
 
 | Strumento | Perché | Cercato in | Se manca |
 |---|---|---|---|
-| **PowerShell 7 su .NET 11** | gli script caricano gli assembly di Ferrite, che sono per `net11.0` | l'host corrente, `pwsh` nel sistema, `porting/tools/pwsh` | archivio ufficiale di PowerShell (7.7 o successivo) da GitHub, con controllo SHA-256: lo `.zip` su Windows, il `.tar.gz` su Linux |
-| **Runtime .NET 11** | i suoi assembly sono i riferimenti di base per compilare | `DOTNET_ROOT`; `Program Files\dotnet` su Windows; `/usr/share/dotnet`, `/usr/lib/dotnet`, `/usr/lib64/dotnet`, `/opt/dotnet`, `~/.dotnet` su Linux; poi `porting/tools/dotnet` | archivio ufficiale Microsoft, con controllo SHA-512 |
-| **DepotDownloader** | scarica da Steam solo le DLL del server, non tutto il server | `porting/tools/depotdownloader` | ultima release da GitHub, per Windows o per Linux (nessun hash pubblicato) |
+| **PowerShell 7 su .NET 11** | gli script caricano gli assembly di Ferrite, che sono per `net11.0` | l'host corrente, `pwsh` nel sistema, `porting/tools/<sistema>/pwsh` | archivio ufficiale di PowerShell (7.7 o successivo) da GitHub, con controllo SHA-256: lo `.zip` su Windows, il `.tar.gz` su Linux |
+| **Runtime .NET 11** | i suoi assembly sono i riferimenti di base per compilare | `DOTNET_ROOT`; `Program Files\dotnet` su Windows; `/usr/share/dotnet`, `/usr/lib/dotnet`, `/usr/lib64/dotnet`, `/opt/dotnet`, `~/.dotnet` su Linux; poi `porting/tools/<sistema>/dotnet` | archivio ufficiale Microsoft, con controllo SHA-512 |
+| **DepotDownloader** | scarica da Steam solo le DLL del server, non tutto il server | `porting/tools/<sistema>/depotdownloader` | ultima release da GitHub, per Windows o per Linux (nessun hash pubblicato) |
+
+`<sistema>` è `win-x64` su Windows e `linux-x64` su Linux. Ogni strumento è compilato per un
+sistema, quindi ogni sistema tiene i suoi: Windows e Linux possono lavorare sulla stessa cartella
+del progetto (Linux in WSL sul disco di Windows, un dual boot, una cartella di rete) senza
+sostituirsi gli strumenti a vicenda.
 
 ### SDK del server
 
@@ -720,10 +725,10 @@ Su **Linux**:
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins -OutputPath /home/rust/ferrite/output/ferrite-plugins -ExtensionDir /home/rust/ferrite/output/ferrite-dll -SdkDir /home/rust/ferrite/output/sdk -ToolsDir /home/rust/ferrite/output/tools
 ```
 
-Se Windows e Linux usano le stesse cartelle (per esempio Linux in WSL che lavora sul disco di
-Windows), dai a ogni sistema il suo `-ToolsDir`: gli strumenti sono compilati per un sistema e
-sull'altro non girano. L'SDK contiene solo DLL, uguali per entrambi, quindi un solo `-SdkDir`
-può servire a tutti e due.
+Windows e Linux possono usare le stesse cartelle (per esempio Linux in WSL che lavora sul disco
+di Windows). In `-ToolsDir` ogni sistema tiene i suoi strumenti in una sottocartella sua,
+`win-x64` o `linux-x64`. L'SDK contiene solo DLL, uguali per entrambi, quindi un solo `-SdkDir`
+serve a tutti e due e viene scaricato una volta sola.
 
 ### Convertire su un server Linux
 

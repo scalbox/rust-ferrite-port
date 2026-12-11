@@ -13,8 +13,10 @@
 #      (Fedora, RHEL, Rocky, Alma), zypper (openSUSE) and pacman (Arch) are recognised. Nothing
 #      is installed when nothing is missing; otherwise it runs as root, or through sudo;
 #   3. finds a pwsh on .NET 11: the one in FERRITE_PWSH if set, the system one, the one in
-#      porting/tools/pwsh; if none qualifies, it downloads the official portable PowerShell
-#      (7.7 or later) from GitHub into porting/tools/pwsh, checking its SHA-256.
+#      porting/tools/linux-x64/pwsh; if none qualifies, it downloads the official portable
+#      PowerShell (7.7 or later) from GitHub into porting/tools/linux-x64/pwsh, checking its
+#      SHA-256. The tools of Windows go in porting/tools/win-x64: the two systems can share
+#      the project folder without replacing each other's.
 #
 # It leaves the path of pwsh in FERRITE_PWSH, and in FERRITE_CONVERT_START the time it started,
 # from which the converters count their total time. FERRITE_ROOT must be the project folder.
@@ -104,7 +106,8 @@ ferrite_show_help() {
     ' "$script"
 }
 
-# porting/tools, or the folder given with -ToolsDir, as an absolute path.
+# The folder of the Linux tools, as an absolute path: linux-x64 in porting/tools, or in the
+# folder given with -ToolsDir, as FerriteToolchain.ps1 does.
 ferrite_tools_dir() {
     local tools="$FERRITE_ROOT/porting/tools"
     while [ $# -gt 0 ]; do
@@ -124,7 +127,7 @@ ferrite_tools_dir() {
         /*) ;;
         *) tools="$PWD/$tools" ;;
     esac
-    printf '%s\n' "$tools"
+    printf '%s\n' "${tools%/}/linux-x64"
 }
 
 # The shared libraries the dynamic loader knows, one per line.
@@ -358,9 +361,18 @@ ferrite_install_pwsh() {
         ferrite_warn '  the source publishes no hash: download not verified'
     fi
 
-    # What an interrupted run left behind is removed if possible; a staging folder of its own
-    # keeps a leftover that cannot be removed from blocking this run.
-    rm -rf "$tools"/pwsh.partial* 2> /dev/null || true
+    # What an interrupted run left behind is removed if possible, but not the staging folder of
+    # a run still going on at the same time (its process id ends the name); a staging folder of
+    # its own keeps a leftover that cannot be removed from blocking this run.
+    local leftover owner
+    for leftover in "$tools"/pwsh.partial*; do
+        [ -e "$leftover" ] || continue
+        owner="${leftover##*.partial-}"
+        if [[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != "$$" ] && [ -d "/proc/$owner" ]; then
+            continue
+        fi
+        rm -rf "$leftover" 2> /dev/null || true
+    done
     staging="$tools/pwsh.partial-$$"
     local hint="Check that $tools is writable, or pass -ToolsDir a folder of your own, outside synced folders such as Dropbox or OneDrive."
     if ! mkdir -p "$staging" || ! tar -xzf "$archive" -C "$staging"; then
@@ -392,7 +404,7 @@ ferrite_resolve_pwsh() {
         fi
     done
 
-    ferrite_info 'No pwsh on .NET 11 on this system nor in porting/tools.'
+    ferrite_info "No pwsh on .NET 11 on this system nor in $tools."
     ferrite_install_pwsh "$tools"
     FERRITE_PWSH="$tools/pwsh/pwsh"
     if [ "$(ferrite_pwsh_runtime_major "$FERRITE_PWSH")" -lt 11 ]; then

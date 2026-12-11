@@ -187,10 +187,12 @@
 .PARAMETER ToolsDir
     Folder for the portable tools: pwsh on .NET 11, the .NET 11 runtime and DepotDownloader,
     downloaded here on first use (pwsh and the runtime only when the system lacks them).
-    Default: porting/tools in the project folder. When the script starts in a host that cannot
-    load the Ferrite assemblies (Windows PowerShell 5.1, a pwsh on .NET 10), it relaunches
-    itself with the right pwsh. On Linux, Convert-PluginToFerrite.sh also installs pwsh here,
-    and the system libraries it needs, before starting.
+    Default: porting/tools in the project folder. Each system keeps its tools in a subfolder of
+    its own, win-x64 or linux-x64, so Windows and Linux can share the same folder. When the
+    script starts in a host that cannot load the Ferrite assemblies (Windows PowerShell 5.1, a
+    pwsh on .NET 10), it relaunches itself with the right pwsh. On Linux,
+    Convert-PluginToFerrite.sh also installs pwsh here, and the system libraries it needs,
+    before starting.
 
 .PARAMETER ServerPlatform
     Operating system of the server, Linux (default) or Windows: it decides which of the two
@@ -555,15 +557,22 @@ $engineReferences = $roslynReferences + @(
     'System.Runtime', 'System.Collections', 'System.Collections.Immutable', 'System.Linq',
     'System.Runtime.Loader', 'System.Reflection.Metadata', 'System.Text.RegularExpressions', 'netstandard')
 
-$engineFolder = Join-Path ([System.IO.Path]::GetTempPath()) 'RustFerritePort-FerritePluginFixer'
+# A folder of the user's own: on Linux the temporary folder (/tmp) is shared by every user, and
+# a folder another user created there is not writable.
+$engineFolder = Join-Path ([System.IO.Path]::GetTempPath()) ('RustFerritePort-FerritePluginFixer-' + [Environment]::UserName)
 New-Item -ItemType Directory -Force $engineFolder | Out-Null
 
 # A new name on every run: a DLL loaded by an earlier run in the same session stays locked and
-# cannot be overwritten. The old ones are cleaned up when possible.
-Get-ChildItem $engineFolder -Filter '*.dll' | ForEach-Object {
+# cannot be overwritten. The name starts with the process id: the old DLLs are cleaned up when
+# possible, but not those of a run going on at the same time, which may not have loaded its own
+# yet (on Linux nothing would stop the removal).
+Get-ChildItem $engineFolder -Filter 'FerritePluginFixer-*.dll' | ForEach-Object {
+    $owner = 0
+    if ($_.BaseName -match '^FerritePluginFixer-(\d+)-') { $owner = [int]$Matches[1] }
+    if ($owner -ne 0 -and $owner -ne $PID -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { return }
     try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch { }
 }
-$engineDll = Join-Path $engineFolder ("FerritePluginFixer-{0}.dll" -f [guid]::NewGuid().ToString('N'))
+$engineDll = Join-Path $engineFolder ("FerritePluginFixer-{0}-{1}.dll" -f $PID, [guid]::NewGuid().ToString('N'))
 # -IgnoreWarnings is needed for CS1701: Roslyn 5.12 is built against System.Runtime 10, and here
 # it is 11. The runtime unifies the versions on its own, but Add-Type treats the warning as an error.
 Add-Type -TypeDefinition $engineSource -ReferencedAssemblies $engineReferences -OutputAssembly $engineDll `

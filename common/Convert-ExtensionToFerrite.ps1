@@ -111,10 +111,11 @@
 .PARAMETER ToolsDir
     Folder for the portable tools: pwsh on .NET 11, the .NET 11 runtime and DepotDownloader,
     downloaded here on first use when the system lacks them. Default: porting/tools in the
-    project folder. If the script starts under a host that cannot load the Ferrite assemblies
-    (Windows PowerShell 5.1, a pwsh on .NET 10), it relaunches itself under the right pwsh. On
-    Linux, Convert-ExtensionToFerrite.sh also installs pwsh here, and the system libraries it
-    needs, before starting.
+    project folder. Each system keeps its tools in a subfolder of its own, win-x64 or
+    linux-x64, so Windows and Linux can share the same folder. If the script starts under a
+    host that cannot load the Ferrite assemblies (Windows PowerShell 5.1, a pwsh on .NET 10), it
+    relaunches itself under the right pwsh. On Linux, Convert-ExtensionToFerrite.sh also
+    installs pwsh here, and the system libraries it needs, before starting.
 
 .PARAMETER VerifyOnly
     Analyzes and reports without writing anything. Run on a file already converted, it confirms
