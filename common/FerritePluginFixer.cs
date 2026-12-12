@@ -1146,20 +1146,9 @@ namespace RustFerritePort
                 var name = group.Value.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
                     ? group.Value.Substring(0, group.Value.Length - 4)
                     : group.Value;
-                if (!name.StartsWith("Unity.", StringComparison.Ordinal) || _serverAssemblies.Contains(name)) continue;
+                if (!IsMissingUnityAssembly(name, _serverAssemblies.Contains)) continue;
 
-                var ferriteName = "Ferrite." + name.Substring("Unity.".Length);
-                string replacement = null;
-                if (_serverAssemblies.Contains(ferriteName))
-                {
-                    replacement = ferriteName;
-                }
-                else
-                {
-                    var holders = NamespaceAssemblies(ferriteName);
-                    if (holders.Count == 1) replacement = holders[0];
-                }
-
+                var replacement = FerriteReferenceFor(name, _serverAssemblies.Contains, NamespaceAssemblies);
                 if (replacement == null)
                 {
                     var line = text.Take(group.Index).Count(c => c == '\n') + 1;
@@ -1171,6 +1160,39 @@ namespace RustFerritePort
                 Add(changes, new TextSpan(group.Index, group.Length), replacement,
                     "// Reference: " + group.Value + " -> " + replacement + " (" + name + ".dll does not exist on Ferrite, Oxide would not compile the plugin)");
             }
+        }
+
+        /// <summary>
+        /// True if name (without .dll) is a Unity assembly, Unity.X, that the server lacks:
+        /// the '// Reference:' lines Oxide refuses. UnityEngine.* is not one: Oxide ignores those
+        /// lines by itself.
+        /// </summary>
+        public static bool IsMissingUnityAssembly(string name, Func<string, bool> assemblyExists)
+        {
+            return name.StartsWith("Unity.", StringComparison.Ordinal) && !assemblyExists(name);
+        }
+
+        /// <summary>
+        /// The Ferrite assembly that replaces Unity.X, a Unity assembly the server lacks, in a
+        /// '// Reference:' line: Ferrite.X when it exists (Unity.Mathematics -> Ferrite.Mathematics),
+        /// or else the only server assembly whose public types include some in the namespace
+        /// Ferrite.X (Unity.Burst -> Ferrite.Jobs, which holds Ferrite.Burst). Null when there is
+        /// none, or more than one. name has no .dll; assemblyExists says whether the server has an
+        /// assembly of that name; namespaceHolders lists the server assemblies with public types
+        /// in a namespace. Public, and with no compilation of its own, for
+        /// Oxide.Ext.FerritePort: Oxide reads these lines before the source fixers run, so the
+        /// extension applies the rule there, with the server's assemblies.
+        /// </summary>
+        public static string FerriteReferenceFor(string name, Func<string, bool> assemblyExists,
+            Func<string, IList<string>> namespaceHolders)
+        {
+            if (!IsMissingUnityAssembly(name, assemblyExists)) return null;
+
+            var ferriteName = "Ferrite." + name.Substring("Unity.".Length);
+            if (assemblyExists(ferriteName)) return ferriteName;
+
+            var holders = namespaceHolders(ferriteName);
+            return holders.Count == 1 ? holders[0] : null;
         }
 
         /// <summary>
