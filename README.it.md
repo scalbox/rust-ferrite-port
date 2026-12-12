@@ -184,7 +184,8 @@ rust-ferrite-port/
 │   ├── Convert-ExtensionToFerrite.ps1  il convertitore delle estensioni: parametri, guida, passaggi
 │   ├── FerritePluginFixer.cs       motore C# del convertitore dei plugin (Roslyn)
 │   ├── UnityToFerritePatcher.cs    motore C# del convertitore delle estensioni (Mono.Cecil)
-│   ├── shims/                      i tipi Unity ricostruiti dentro i plugin, un .cs per gruppo
+│   ├── shims/                      i tipi Unity ricostruiti dentro i plugin, un .cs per gruppo,
+│   │                               e shims.json, i nomi che fanno inserire ogni gruppo
 │   ├── FerriteToolchain.ps1        trova o scarica pwsh, il runtime .NET, DepotDownloader
 │   ├── FerriteSdk.ps1              scarica gli assembly del server
 │   ├── FerriteModFixHost.ps1       carica il correttore ufficiale di Ferrite in un contesto isolato

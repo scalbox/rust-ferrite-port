@@ -1,0 +1,74 @@
+[
+  {
+    "Key": "multipart",
+    "File": "multipart.cs",
+    "Triggers": [
+      "IMultipartFormSection",
+      "MultipartFormDataSection",
+      "MultipartFormFileSection",
+      "WWWForm.AddBinaryData"
+    ],
+    "Approximate": false
+  },
+  {
+    "Key": "navmesh-obstacle",
+    "File": "navmesh-obstacle.cs",
+    "Triggers": [
+      "NavMeshObstacle",
+      "NavMeshObstacleShape"
+    ],
+    "Approximate": true
+  },
+  {
+    "Key": "max-linear-velocity",
+    "File": "max-linear-velocity.cs",
+    "Note": "The plugin's lines that set the cap are the approximation, and the summary counts them: the component itself is not counted a second time.",
+    "Triggers": [
+      "Rigidbody.maxLinearVelocity"
+    ],
+    "Approximate": false
+  },
+  {
+    "Key": "linear-drive",
+    "File": "linear-drive.cs",
+    "Triggers": [
+      "ConfigurableJoint.xDrive",
+      "ConfigurableJoint.yDrive",
+      "ConfigurableJoint.zDrive"
+    ],
+    "Approximate": false
+  },
+  {
+    "Key": "download-handler-script",
+    "File": "download-handler-script.cs",
+    "Triggers": [
+      "DownloadHandlerScript"
+    ],
+    "Approximate": false
+  },
+  {
+    "Key": "system-drawing",
+    "File": "system-drawing.cs",
+    "Note": "Color, Rectangle, Point and Size stay the real ones: they live in System.Drawing.Primitives, which the runtime has.",
+    "Triggers": [
+      "Image",
+      "Bitmap",
+      "Graphics",
+      "Brush",
+      "SolidBrush",
+      "ImageFormat",
+      "PixelFormat",
+      "ImageAttributes",
+      "WrapMode",
+      "GraphicsUnit",
+      "RotateFlipType",
+      "CompositingMode",
+      "CompositingQuality",
+      "InterpolationMode",
+      "SmoothingMode",
+      "PixelOffsetMode"
+    ],
+    "Approximate": false,
+    "RequiredUsing": "System.Drawing"
+  }
+]

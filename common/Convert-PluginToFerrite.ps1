@@ -115,7 +115,8 @@
              It is inserted only into files that have 'using System.Drawing;'. Color, Rectangle,
              Point and Size stay the real ones from System.Drawing.Primitives, which the runtime
              has.
-          Their sources are in common/shims, one .cs file per group.
+          Their sources are in common/shims, one .cs file per group; common/shims/shims.json
+          says which names insert each group.
           They live in a public static class named after the plugin (FerriteShims<Plugin>),
           appended after the last line of the file, formatted and preceded by a blank line and a
           comment that marks where the original ends: lines added below the last one shift
@@ -624,54 +625,15 @@ foreach ($file in (Get-SourceFiles $With $true)) {
 # it is written to disk and loaded by hand into Ferrite's isolated context.
 $engineSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FerritePluginFixer.cs'))
 
-# Unity types Ferrite lacks, rebuilt in the file of the plugin that names them. Triggers lists the
-# names that get them inserted: a missing type (CS0246/CS0103), or a missing Type.member (CS1061).
-# File is the source in common/shims: it is appended, as written there, inside a public static
-# class after the last line of the plugin, so it is formatted like a normal source file and its
-# types are public. The comments stay in the generated plugin, so they are written in English.
-$shims = @(
-    @{
-        Key         = 'multipart'
-        Triggers    = 'IMultipartFormSection,MultipartFormDataSection,MultipartFormFileSection,WWWForm.AddBinaryData'
-        Approximate = $false
-        File        = 'multipart.cs'
-    },
-    @{
-        Key         = 'navmesh-obstacle'
-        Triggers    = 'NavMeshObstacle,NavMeshObstacleShape'
-        Approximate = $true
-        File        = 'navmesh-obstacle.cs'
-    },
-    @{
-        # The plugin's lines that set the cap are the approximation, and the summary counts
-        # them: the component itself is not counted a second time.
-        Key         = 'max-linear-velocity'
-        Triggers    = 'Rigidbody.maxLinearVelocity'
-        Approximate = $false
-        File        = 'max-linear-velocity.cs'
-    },
-    @{
-        Key         = 'linear-drive'
-        Triggers    = 'ConfigurableJoint.xDrive,ConfigurableJoint.yDrive,ConfigurableJoint.zDrive'
-        Approximate = $false
-        File        = 'linear-drive.cs'
-    },
-    @{
-        Key         = 'download-handler-script'
-        Triggers    = 'DownloadHandlerScript'
-        Approximate = $false
-        File        = 'download-handler-script.cs'
-    },
-    @{
-        # Color, Rectangle, Point and Size stay the real ones: they live in
-        # System.Drawing.Primitives, which the runtime has.
-        Key           = 'system-drawing'
-        Triggers      = 'Image,Bitmap,Graphics,Brush,SolidBrush,ImageFormat,PixelFormat,ImageAttributes,WrapMode,GraphicsUnit,RotateFlipType,CompositingMode,CompositingQuality,InterpolationMode,SmoothingMode,PixelOffsetMode'
-        Approximate   = $false
-        RequiredUsing = 'System.Drawing'
-        File          = 'system-drawing.cs'
-    }
-)
+# Unity types Ferrite lacks, rebuilt in the file of the plugin that names them. The list is in
+# common/shims/shims.json, which Oxide.Ext.FerritePort reads too. For each group: Triggers lists
+# the names that get it inserted, a missing type (CS0246/CS0103) or a missing Type.member
+# (CS1061); Approximate says whether it only imitates Unity; RequiredUsing, when present, is the
+# 'using' the file must have for the group to be inserted. File is the source in common/shims: it
+# is appended, as written there, inside a public static class after the last line of the plugin,
+# so it is formatted like a normal source file and its types are public. The comments stay in the
+# generated plugin, so they are written in English.
+$shims = @(Get-Content -Raw ([System.IO.Path]::Combine($PSScriptRoot, 'shims', 'shims.json')) | ConvertFrom-Json)
 
 $roslynReferences = @(
     'Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll', 'Ferrite.Mods.Fix.dll'
@@ -729,7 +691,7 @@ try {
         # is passed with '\n' only, and without the newline that ends it.
         $shimSource = [System.IO.File]::ReadAllText([System.IO.Path]::Combine($PSScriptRoot, 'shims', $shim.File)).TrimEnd()
         $shimText = ($shimSource -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n"
-        $fixer.AddShim($shim.Key, $shim.Triggers, $shimText, $shim.Approximate, [string]$shim.RequiredUsing)
+        $fixer.AddShim($shim.Key, ($shim.Triggers -join ','), $shimText, [bool]$shim.Approximate, [string]$shim.RequiredUsing)
     }
     foreach ($item in $fixer.Publicized) { Write-Host "Publicized: $item" }
     if ($fixer.Skipped.Count -gt 0) {
