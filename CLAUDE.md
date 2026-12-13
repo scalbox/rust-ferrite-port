@@ -20,10 +20,10 @@ its Italian translation; each script documents itself (`-Help`).
 |---|---|
 | `Convert-PluginToFerrite.ps1`, `Convert-ExtensionToFerrite.ps1` | Windows launchers: run the script of the same name in `common` with `@args`. Must stay runnable on Windows PowerShell 5.1 |
 | `Convert-PluginToFerrite.sh`, `Convert-ExtensionToFerrite.sh` | Linux launchers: source `linux/bootstrap.sh`, turn GNU-style options into PowerShell parameters, show the help without preparing anything, otherwise exec pwsh on the script of the same name in `common` |
-| `common/Convert-PluginToFerrite.ps1` | plugin converter: parameters, help, steps. Its engine is `common/FerritePluginFixer.cs` (Roslyn); the shim types it appends are `common/shims/*.cs`, and `common/shims/shims.json` says which names insert each one. Oxide.Ext.FerritePort embeds both from its submodule: keep the JSON's shape (Key, File, Triggers, Approximate, RequiredUsing) |
+| `common/Convert-PluginToFerrite.ps1` | plugin converter: parameters, help, steps. Its engine is `common/FerritePluginFixer.cs` (Roslyn); the shim types it appends are `common/shims/*.cs`, and `common/shims/shims.json` says which names insert each one. Oxide.Ext.FerritePort embeds both from its submodule: keep the JSON's shape (Key, File, Triggers, Approximate, RequiredUsing). `CarbonCheck`, in the same file, compiles the result again as Carbon for Ferrite does (Carbon's defines, its own `OxideSourceTranslator` loaded from the SDK, only the assemblies Carbon publicizes publicized) |
 | `common/Convert-ExtensionToFerrite.ps1` | extension converter. Its engine is `common/UnityToFerritePatcher.cs` (Mono.Cecil) |
 | `common/FerriteToolchain.ps1` | finds or downloads pwsh on .NET 11, the .NET 11 runtime, DepotDownloader; relaunches the converter under the right pwsh. Takes what is platform-specific from `Get-FerritePlatform` |
-| `common/FerriteSdk.ps1` | downloads the server assemblies into `porting/sdk`: Rust `new-engine` and `public` DLLs from Steam (DepotDownloader, file list), Oxide for Ferrite (`ferrite` branch) and Oxide for Unity (`release` branch) from `downloads.oxidemod.com`. The Unity SDK needs Oxide: without it the extension converter cannot resolve Oxide-for-Unity types such as `HashSetConverter` |
+| `common/FerriteSdk.ps1` | downloads the server assemblies into `porting/sdk`, one folder per `<framework>-<engine>-<platform>`: `oxide-ferrite-*` (Rust `new-engine` DLLs from Steam with DepotDownloader and a file list, plus Oxide for Ferrite, `ferrite` branch, from `downloads.oxidemod.com`), `carbon-ferrite-*` (its own copy of the same DLLs, which Oxide's package must not overwrite, plus the `carbon` folder of Carbon's `ferrite_new_engine_build` GitHub release), `oxide-unity-*` (Rust `public` DLLs plus Oxide for Unity, `release` branch). The Unity SDK needs Oxide: without it the extension converter cannot resolve Oxide-for-Unity types such as `HashSetConverter`. Folders with the old names (`ferrite-*`, `unity-*`) are renamed |
 | `common/FerriteModFixHost.ps1` | loads Ferrite's `Ferrite.Mods.Fix.dll` in an isolated load context (`common/FerriteModFixContext.cs`), away from pwsh's own Roslyn |
 | `win/FerritePlatform.ps1`, `linux/FerritePlatform.ps1` | `Get-FerritePlatform` (rid, download asset names, .NET search folders) and `Set-FerriteExecutable`; the converters dot-source the one for the running system |
 | `linux/bootstrap.sh` | installs the missing system libraries with apt-get, dnf, yum, zypper or pacman, and portable pwsh 7.7+ into `porting/tools/linux-x64/pwsh` (each system keeps its tools in `porting/tools/<rid>`) |
@@ -32,9 +32,11 @@ its Italian translation; each script documents itself (`-Help`).
 | `.github/release-notes.md` | the part of the GitHub release description that is the same for every version |
 | `.github/changelog/vX.Y.Z.md` | what is new in one version: the annotated tag message, and the top of that release's description |
 
-`porting/` is the work folder (outputs, SDK, tools) and is git-ignored. Carbon is not
-downloaded yet. The README and the release notes say Oxide is working and that Carbon testing and
-development are being finished; keep the two, and any announcement, saying the same thing.
+`porting/` is the work folder (outputs, SDK, tools) and is git-ignored. The converters write one
+file for Oxide and Carbon alike: what the script writes (fixes, shims) must use only what both
+make accessible (Carbon publicizes Assembly-CSharp, Facepunch.*, Rust.* and Fleck, not
+Ferrite.*). The README and the release notes say that the project is 100% compatible with Oxide and with
+Carbon, supported alike; keep the two, and any announcement, saying the same thing.
 
 ## Rules
 
@@ -76,10 +78,14 @@ development are being finished; keep the two, and any announcement, saying the s
   `Oxide.Ext.MyExtension.dll`, `D:\Plugins`), never real plugins or extensions.
 - A converted plugin must keep the original's lines at their original numbers. Fixes stay on
   the line they fix; whole lines may only be appended after the last line of the original,
-  below the `AppendedMarker` comment (today only the shim container `FerriteShims<Plugin>`).
+  below the `AppendedMarker` comment: the shim container `FerriteShims<Plugin>`, a
+  `// Reference: JetBrains.Annotations` line when the header has no blank line for it, and,
+  for `[OnlinePlayers]`, a second `partial` part of the plugin's class under `#if CARBON` with
+  the hooks that fill the field (Carbon makes the plugin's class partial itself).
 - Every shim (rebuilt type) goes in that container, written in the style of the user's own
   plugins: Allman braces on their own lines, 4-space indent, a blank line between members,
   one enum value per line, braces on every `if`/`for`/`foreach` body. Its types are public.
+  What only Carbon needs goes under `#if CARBON`, so that Oxide compiles the file as before.
 - Downloading anything for a test (SDK, tools) needs the user's OK first.
 - Edit files with the Edit/Write tools, never through python, node or sed. Keep shell
   commands statically analysable: no `cd` prefix, no `$(...)` capture, no loops or heredocs.

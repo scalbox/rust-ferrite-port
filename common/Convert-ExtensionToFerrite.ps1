@@ -40,6 +40,25 @@
          on Unity, and Mono does not check access. CoreCLR does, and without the attribute it
          rejects a type that implements an internal game interface, or a method that touches a
          private member.
+         Last, it makes public the overrides of the game's non-public members in the assemblies
+         Carbon publicizes when the server starts (Assembly-CSharp, Facepunch.*, Rust.*,
+         Fleck): on Carbon their base member is public, an override that stays protected
+         reduces access, and CoreCLR refuses the whole type ("Derived method ... cannot reduce
+         access"). An override may widen access, so public works on Oxide too.
+         It also moves to overloads the default values of .NET enums (StringComparison
+         comparison = ...). Carbon rewrites each extension with Mono.Cecil when it loads it,
+         without looking in .NET's own folder, and stops on such a default ("Failed to resolve
+         System.StringComparison"). The parameter loses its default, and an overload without it
+         calls the method with the same value: a plugin that leaves the argument out calls the
+         overload, on Oxide and on Carbon. The old default stays on the parameter as
+         [DefaultParameterValue(number)], which compilers ignore: Convert-PluginToFerrite.ps1
+         reads it to complete a call that skips the parameter by naming a later argument.
+         Virtual, generic and 'params' methods are left as they are and reported.
+         It also moves to CSPlugin the calls of Plugin.AddCovalenceCommand and
+         Plugin.AddUniversalCommand made by a class that derives from CSPlugin. Carbon has
+         them in RustPlugin, not in Plugin ("Method not found: ... Plugin.AddCovalenceCommand"),
+         and maps CSPlugin to RustPlugin; on Oxide the call finds them in Plugin, the base class
+         of CSPlugin.
       5. Passes the written file to Ferrite's official fixer (ModFix.FixAssembly, in
          Ferrite.Mods.Fix.dll), the same call Oxide makes on the server when it loads an
          extension, and reports its verdict: if it refuses the file (Refused), the server will
@@ -81,8 +100,8 @@
 
 .PARAMETER FerriteRoot
     Root of a Ferrite server with Oxide installed: the folder that holds bin and the Oxide folder
-    (oxide or .oxide). Its bin folder also provides Mono.Cecil. Default: the Ferrite SDK in
-    -SdkDir, downloaded there on first use.
+    (oxide or .oxide). Its bin folder also provides Mono.Cecil. Default: the Oxide SDK for
+    Ferrite in -SdkDir, downloaded there on first use.
 
 .PARAMETER UnityManaged
     Managed folder of a Unity-based Rust server with Oxide installed: it tells what the original
@@ -95,8 +114,9 @@
 .PARAMETER SdkDir
     Folder for the server assemblies the script downloads: the new-engine and public branches of
     Rust from Steam (DLLs only, through DepotDownloader), and the Ferrite and Unity builds of
-    Oxide from downloads.oxidemod.com. Default: porting/sdk in the project folder. Not used for what
-    -FerriteRoot and -UnityManaged already provide.
+    Oxide from downloads.oxidemod.com, in oxide-ferrite-linux and oxide-unity-linux. Default:
+    porting/sdk in the project folder. Not used for what -FerriteRoot and -UnityManaged already
+    provide.
 
 .PARAMETER UpdateSdk
     Brings the SDK in -SdkDir up to date before converting: Steam sends only the files that
@@ -409,6 +429,10 @@ try {
         Write-Section 'Conversion operators moved to the type that declares them in Ferrite' $report.Relocated
         Write-Section '.NET types that live in another assembly on .NET 11, retargeted' $report.Retargeted
         Write-Section 'Assemblies whose non-public types or members it uses (IgnoresAccessChecksTo added)' $report.AccessGranted
+        Write-Section 'Overrides made public, because Carbon publicizes their base member' $report.OverridesWidened
+        Write-Section 'Default values of .NET enums moved to overloads, which Carbon can load' $report.DefaultsSplit
+        Write-Section 'Default values of .NET enums left as they are (Carbon will not load the extension)' $report.DefaultsKept 'Yellow'
+        Write-Section 'Plugin commands called on CSPlugin, where Carbon has them' $report.PluginCallsRetargeted
         Write-Section 'Oxide/Unity JSON converters removed (Newtonsoft 13 handles the type itself)' $report.Dropped
         Write-Section 'Attributes fixed' $report.AttributeFixes
         Write-Section 'Reference versions aligned' $report.VersionUpdates

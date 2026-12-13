@@ -59,6 +59,10 @@ namespace RustFerritePort
         // Notes about what the script could not fix: they need a look.
         public List<string> Notes { get; } = new List<string>();
         public bool LinesPreserved { get; set; }
+        // Whether the converted file was also compiled as Carbon does, and the errors it gave
+        // there, at the lines of the converted file.
+        public bool CarbonChecked { get; set; }
+        public List<PluginError> CarbonErrors { get; } = new List<PluginError>();
     }
 
     public sealed class FerritePluginFixer
@@ -84,6 +88,9 @@ namespace RustFerritePort
 
         public List<string> Publicized { get; } = new List<string>();
         public List<string> Skipped { get; } = new List<string>();
+
+        // When set, every converted file is also compiled as Carbon for Ferrite compiles it.
+        public CarbonCheck Carbon { get; set; }
 
         // Unity types Ferrite lacks, rebuilt in the plugin's file: key -> text, and missing type
         // name -> key. The text comes from the script, formatted, with '\n' line endings.
@@ -271,6 +278,40 @@ namespace RustFerritePort
                 text = Apply(text, changes, result);
             }
 
+            // After the loop: Oxide already passes JetBrains.Annotations to every plugin, so the
+            // line changes nothing in the compilation above, and appended at the end it cannot
+            // collide with the shims.
+            var references = new List<Change>();
+            AddJetBrainsReference(text, CSharpSyntaxTree.ParseText(text, _parseOptions, fileName), references);
+            if (references.Count > 0) text = Apply(text, references, result);
+
+            // Then the file is compiled as Carbon does, and the Oxide APIs Carbon lacks, or has
+            // with another signature, are rewritten on the lines Carbon reports, into code both
+            // accept. The final compilation below checks that Oxide still accepts it.
+            List<PluginError> carbonErrors = null;
+            if (Carbon != null)
+            {
+                for (var pass = 0; pass < MaxPasses; pass++)
+                {
+                    carbonErrors = Carbon.Check(fileName, text, extraSources);
+
+                    var tree = CSharpSyntaxTree.ParseText(text, _parseOptions, fileName);
+                    var changes = new List<Change>();
+                    if (carbonErrors.Count > 0)
+                    {
+                        var model = Compile(tree, extraTrees).GetSemanticModel(tree);
+                        FixForCarbon(carbonErrors, tree, model, changes);
+                    }
+                    // The hooks that fill [OnlinePlayers] fields go in once the shim is in: by then
+                    // Carbon reports nothing about the attribute any more.
+                    AddOnlinePlayersHooks(tree, changes);
+                    if (changes.Count == 0) break;
+
+                    text = Apply(text, changes, result);
+                    carbonErrors = null;
+                }
+            }
+
             var finalTree = CSharpSyntaxTree.ParseText(text, _parseOptions, fileName);
             var finalModel = Compile(finalTree, extraTrees).GetSemanticModel(finalTree);
             foreach (var diagnostic in Errors(finalModel))
@@ -308,7 +349,253 @@ namespace RustFerritePort
                 });
             }
 
+            if (Carbon != null)
+            {
+                // The last check is still valid when nothing changed after it.
+                result.CarbonErrors.AddRange(carbonErrors ?? Carbon.Check(fileName, text, extraSources));
+                result.CarbonChecked = true;
+            }
+
             return result;
+        }
+
+        /// <summary>
+        /// Oxide APIs that Carbon has with another signature, or lacks, rewritten on the lines of
+        /// the Carbon errors (Carbon's lines, mapped back to the file's) into code that compiles
+        /// on both. The model is Oxide's: it tells which Oxide member each name is.
+        ///   - A method of Oxide passed as a delegate (permission.AddUserGroup assigned to an
+        ///     Action&lt;string, string&gt;): on Carbon it may take one more optional parameter or
+        ///     return a value, and a method group does not adapt; a lambda does, on both.
+        ///   - Interface.Oxide.PluginLoaded(plugin): Carbon's OxideMod lacks it; the plugin's own
+        ///     IsLoaded tells the same on both.
+        ///   - library.GetFunction("Name"): Carbon's Library lacks it; reflection finds the
+        ///     method on both. APPROXIMATION: Oxide looks the name up among the functions
+        ///     registered with [LibraryFunction], which may be named apart from their method.
+        /// </summary>
+        private void FixForCarbon(List<PluginError> carbonErrors, SyntaxTree tree, SemanticModel model, List<Change> changes)
+        {
+            var source = tree.GetText();
+            var root = tree.GetRoot();
+
+            // [OnlinePlayers]: Carbon lacks the attribute and the code behind it (see
+            // common/shims/online-players.cs and AddOnlinePlayersHooks).
+            if (carbonErrors.Any(e => e.Id == "CS0246" && (e.Message.Contains("'OnlinePlayersAttribute'") || e.Message.Contains("'OnlinePlayers'")))
+                && _shimTexts.ContainsKey(OnlinePlayersShim)
+                && !source.ToString().Contains(OnlinePlayersShimType))
+            {
+                var unit = (CompilationUnitSyntax)root;
+                string shimFullName;
+                var shimContainer = ShimContainer(unit, out shimFullName);
+                var usings = unit.DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias == null && u.Name != null).ToList();
+                AppendShims(new List<string> { OnlinePlayersShim }, unit, changes, new HashSet<string>(), usings, shimContainer, shimFullName);
+            }
+
+            foreach (var group in carbonErrors.Where(e => e.Line > 0 && e.Line <= source.Lines.Count).GroupBy(e => e.Line))
+            {
+                var span = source.Lines[group.Key - 1].Span;
+                var nodes = root.DescendantNodes(span).Where(n => span.Contains(n.Span)).ToList();
+
+                if (group.Any(e => e.Id == "CS0123" || e.Id == "CS0407" || e.Id == "CS1503"))
+                {
+                    foreach (var expression in nodes.OfType<ExpressionSyntax>()
+                                 .Where(n => n is MemberAccessExpressionSyntax || n is IdentifierNameSyntax))
+                        WrapOxideMethodGroup(expression, model, changes);
+                }
+
+                if (group.Any(e => e.Id == "CS1061" || e.Id == "CS0117"))
+                {
+                    foreach (var invocation in nodes.OfType<InvocationExpressionSyntax>())
+                        RewriteMissingOxideCall(invocation, model, changes);
+                }
+            }
+        }
+
+        private const string OnlinePlayersShim = "online-players";
+
+        // What tells that the shim is in the file, and that the hooks are.
+        private const string OnlinePlayersShimType = "class OnlinePlayersAttribute";
+        private const string OnlinePlayersHooksComment = "// Carbon's RustPlugin does not fill the fields marked [OnlinePlayers]";
+
+        /// <summary>
+        /// Once the online-players shim is in the file, a second declaration of the plugin's class,
+        /// for Carbon only, after the last line of the original: three hooks that call
+        /// FerriteOnlinePlayers where Oxide's RustPlugin fills the fields (Init, before the
+        /// plugin's own; OnPlayerConnected; OnPlayerDisconnected, on the next tick). Carbon makes
+        /// the plugin's class partial and collects the hooks of every part of it, calling those
+        /// of one hook in alphabetical order: 'Ferrite...' comes before the plugin's own names.
+        /// </summary>
+        private static void AddOnlinePlayersHooks(SyntaxTree tree, List<Change> changes)
+        {
+            var source = tree.GetText().ToString();
+            if (!source.Contains(OnlinePlayersShimType) || source.Contains(OnlinePlayersHooksComment)) return;
+
+            var root = (CompilationUnitSyntax)tree.GetRoot();
+            var field = root.DescendantNodes().OfType<FieldDeclarationSyntax>()
+                .FirstOrDefault(f => f.AttributeLists.SelectMany(l => l.Attributes)
+                    .Any(a => a.Name.ToString() == "OnlinePlayers" || a.Name.ToString() == "OnlinePlayersAttribute"));
+            var plugin = field?.Parent as ClassDeclarationSyntax;
+            if (plugin == null || !(plugin.Parent is BaseNamespaceDeclarationSyntax)) return;
+
+            string shimFullName;
+            ShimContainer(root, out shimFullName);
+            var helper = "global::" + shimFullName + ".FerriteOnlinePlayers";
+            var fileScoped = plugin.Parent is FileScopedNamespaceDeclarationSyntax;
+            var newline = source.Contains("\r\n") ? "\r\n" : "\n";
+            var indent = fileScoped ? "" : "    ";
+
+            var lines = new List<string>();
+            lines.Add("#if CARBON");
+            if (!fileScoped)
+            {
+                lines.Add("namespace " + ((BaseNamespaceDeclarationSyntax)plugin.Parent).Name);
+                lines.Add("{");
+            }
+            lines.Add(indent + OnlinePlayersHooksComment + ", as Oxide's does:");
+            lines.Add(indent + "// these hooks do it, before the plugin's own ones. Added by Convert-PluginToFerrite.ps1.");
+            lines.Add(indent + "public partial class " + plugin.Identifier.ValueText);
+            lines.Add(indent + "{");
+            lines.Add(indent + "    [global::HookMethod(\"Init\")]");
+            lines.Add(indent + "    private void FerriteOnlinePlayersInit()");
+            lines.Add(indent + "    {");
+            lines.Add(indent + "        " + helper + ".AddAll(this);");
+            lines.Add(indent + "    }");
+            lines.Add("");
+            lines.Add(indent + "    [global::HookMethod(\"OnPlayerConnected\")]");
+            lines.Add(indent + "    private void FerriteOnlinePlayersConnected(global::BasePlayer player)");
+            lines.Add(indent + "    {");
+            lines.Add(indent + "        " + helper + ".Add(this, player);");
+            lines.Add(indent + "    }");
+            lines.Add("");
+            lines.Add(indent + "    [global::HookMethod(\"OnPlayerDisconnected\")]");
+            lines.Add(indent + "    private void FerriteOnlinePlayersDisconnected(global::BasePlayer player, string reason)");
+            lines.Add(indent + "    {");
+            lines.Add(indent + "        NextTick(() => " + helper + ".Remove(this, player));");
+            lines.Add(indent + "    }");
+            lines.Add(indent + "}");
+            if (!fileScoped) lines.Add("}");
+            lines.Add("#endif");
+
+            var block = new StringBuilder();
+            if (!source.EndsWith("\n", StringComparison.Ordinal)) block.Append(newline);
+            block.Append(newline).Append(string.Join(newline, lines)).Append(newline);
+            Add(changes, new TextSpan(source.Length, 0), block.ToString(),
+                "hooks that fill the [OnlinePlayers] fields on Carbon, as Oxide does, in a partial " + plugin.Identifier.ValueText + " after the last line of the original");
+        }
+
+        private static bool IsOxideMember(ISymbol symbol, string typeName)
+        {
+            return symbol != null && symbol.ContainingType != null
+                   && symbol.ContainingType.ToDisplayString() == typeName
+                   && symbol.ContainingAssembly != null
+                   && symbol.ContainingAssembly.Name.StartsWith("Oxide.", StringComparison.Ordinal);
+        }
+
+        private static void WrapOxideMethodGroup(ExpressionSyntax expression, SemanticModel model, List<Change> changes)
+        {
+            // A method group is a name not called: not the callee of an invocation.
+            var parent = expression.Parent;
+            if (parent is InvocationExpressionSyntax call && call.Expression == expression) return;
+            if (parent is MemberAccessExpressionSyntax access && access.Expression == expression) return;
+            if (expression is IdentifierNameSyntax && parent is MemberAccessExpressionSyntax outer && outer.Name == expression) return;
+
+            var info = model.GetSymbolInfo(expression);
+            var method = (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) as IMethodSymbol;
+            if (method == null || method.ContainingAssembly == null
+                || !method.ContainingAssembly.Name.StartsWith("Oxide.", StringComparison.Ordinal)) return;
+
+            var target = model.GetTypeInfo(expression).ConvertedType as INamedTypeSymbol;
+            var invoke = target?.DelegateInvokeMethod;
+            if (invoke == null || invoke.Parameters.Any(p => p.RefKind != RefKind.None)) return;
+
+            var names = string.Join(", ", invoke.Parameters.Select((p, i) => "ferriteArg" + i));
+            var text = "(" + names + ") => " + expression + "(" + names + ")";
+            Add(changes, expression.Span, text,
+                expression + " as a delegate -> lambda (on Carbon " + method.Name + " has another signature)");
+        }
+
+        private static void RewriteMissingOxideCall(InvocationExpressionSyntax invocation, SemanticModel model, List<Change> changes)
+        {
+            var access = invocation.Expression as MemberAccessExpressionSyntax;
+            if (access == null || invocation.ArgumentList.Arguments.Count != 1) return;
+            var argument = invocation.ArgumentList.Arguments[0].Expression;
+            var method = model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
+
+            if (IsOxideMember(method, "Oxide.Core.OxideMod") && method.Name == "PluginLoaded")
+            {
+                // The argument is written twice: only a plain name, which has no side effect.
+                if (!(argument is IdentifierNameSyntax || argument is MemberAccessExpressionSyntax || argument is ThisExpressionSyntax)) return;
+                Add(changes, invocation.Span, "(" + argument + " != null && " + argument + ".IsLoaded)",
+                    "Interface.Oxide.PluginLoaded(p) -> p.IsLoaded (Carbon's OxideMod lacks PluginLoaded)");
+                return;
+            }
+
+            if (IsOxideMember(method, "Oxide.Core.Libraries.Library") && method.Name == "GetFunction")
+            {
+                Add(changes, invocation.Span, access.Expression + ".GetType().GetMethod(" + argument + ")",
+                    "library.GetFunction(name) -> GetType().GetMethod(name) (Carbon's Library lacks GetFunction)", approximate: true);
+            }
+        }
+
+        // Carbon passes JetBrains.Annotations to a plugin only when the plugin asks for it with
+        // '// Reference: JetBrains.Annotations': on Unity the attributes came from
+        // UnityEngine.CoreModule, which Ferrite lacks, while Oxide passes the DLL to every
+        // plugin. Oxide reads the line too, and finds the DLL in its folder.
+        // '\r?' before the end: with RegexOptions.Multiline '$' stops at '\n', after the '\r' of a
+        // Windows line ending.
+        private static readonly Regex JetBrainsReferenceLine = new Regex(@"^[ \t]*//[ \t]*Reference[ \t]*:[ \t]*JetBrains\.Annotations[ \t]*\r?$",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+        private const string JetBrainsReference = "// Reference: JetBrains.Annotations";
+
+        /// <summary>
+        /// Writes '// Reference: JetBrains.Annotations' in a plugin that uses the namespace and
+        /// lacks the line. It goes on a blank line of the header, at the start of the line, where
+        /// Carbon and Oxide both look for it, so that no line moves: the one closest above the
+        /// first 'using', or else one between the 'using' lines. Without a blank line there, it
+        /// is appended after the last line of the original, where Carbon still reads it (Oxide
+        /// does not need it).
+        /// </summary>
+        private static void AddJetBrainsReference(string text, SyntaxTree tree, List<Change> changes)
+        {
+            if (JetBrainsReferenceLine.IsMatch(text)) return;
+
+            var root = (CompilationUnitSyntax)tree.GetRoot();
+            var uses = root.DescendantNodes().OfType<QualifiedNameSyntax>()
+                .Any(n => string.Concat(n.ToString().Where(c => !char.IsWhiteSpace(c))).Replace("global::", "") == "JetBrains.Annotations");
+            if (!uses) return;
+
+            var source = tree.GetText();
+            var header = root.Members.Count > 0
+                ? source.Lines.GetLineFromPosition(root.Members[0].SpanStart).LineNumber
+                : source.Lines.Count;
+            var firstUsing = root.Usings.Count > 0
+                ? source.Lines.GetLineFromPosition(root.Usings[0].SpanStart).LineNumber
+                : header;
+
+            var candidates = Enumerable.Range(0, firstUsing).Reverse().Concat(Enumerable.Range(firstUsing, Math.Max(0, header - firstUsing)));
+            foreach (var number in candidates)
+            {
+                var line = source.Lines[number];
+                if (source.ToString(line.Span).Trim().Length > 0) continue;
+
+                // A blank line inside a block comment, a disabled #if branch or a verbatim
+                // string is not trivia of its own: the comment would end up inside it.
+                var trivia = root.FindTrivia(line.Start);
+                if (!trivia.IsKind(SyntaxKind.EndOfLineTrivia) && !trivia.IsKind(SyntaxKind.WhitespaceTrivia)) continue;
+
+                Add(changes, line.Span, JetBrainsReference,
+                    "// Reference: JetBrains.Annotations on a blank line: Carbon passes it only to the plugins that ask (Oxide to every plugin)");
+                return;
+            }
+
+            var all = source.ToString();
+            var newline = all.Contains("\r\n") ? "\r\n" : "\n";
+            var block = new StringBuilder();
+            if (all.Length > 0 && !all.EndsWith("\n", StringComparison.Ordinal)) block.Append(newline);
+            if (all.IndexOf(AppendedMarker, StringComparison.Ordinal) < 0) block.Append(newline).Append(AppendedMarker).Append(newline);
+            block.Append(JetBrainsReference).Append(newline);
+            Add(changes, new TextSpan(all.Length, 0), block.ToString(),
+                "// Reference: JetBrains.Annotations after the last line of the original (no blank line in the header): Carbon passes it only to the plugins that ask");
         }
 
         // ModFix runs on the original, before the script's own fixes: some of what it reports is
@@ -413,6 +700,8 @@ namespace RustFerritePort
 
             if (invocation != null && TryFixInvocation(diagnostic, invocation, model, changes)) return;
 
+            if (diagnostic.Id == "CS7036" && invocation != null && CompleteMovedDefault(diagnostic, invocation, model, changes)) return;
+
             // 'out string msg' where Ferrite wants another type (Oxide's PluginErrors on Ferrite
             // has HashSet<string> as its value type): with 'var' the parameter decides the type.
             if (diagnostic.Id == "CS1503"
@@ -427,6 +716,8 @@ namespace RustFerritePort
 
             // Override with a different access level from its base: on the server Oxide's
             // publicizer makes Ferrite's protected members public, and the override must follow.
+            // Carbon publicizes fewer assemblies (CarbonCheck.PublicizedAssemblies): for a base
+            // member outside them no access is right for both, and the Carbon check reports it.
             if (diagnostic.Id == "CS0507")
             {
                 var message = diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
@@ -480,6 +771,54 @@ namespace RustFerritePort
 
             if (node is IdentifierNameSyntax identifier && (diagnostic.Id == "CS0117" || diagnostic.Id == "CS1061"))
                 TryFixMember(identifier, model, changes);
+        }
+
+        /// <summary>
+        /// A call that skips a parameter by naming a later one (AddGroups("x", search: ...)) when
+        /// the extension converter moved that parameter's default, a .NET enum Carbon cannot
+        /// rewrite, to overloads: the parameter is required now, and the old default is on it as
+        /// [DefaultParameterValue], which compilers do not use. The call gets the old default as
+        /// a named argument, at the end of its list: the same value it had before.
+        /// </summary>
+        private static bool CompleteMovedDefault(Diagnostic diagnostic, InvocationExpressionSyntax invocation,
+            SemanticModel model, List<Change> changes)
+        {
+            var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+            const string marker = "required parameter '";
+            var at = message.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return false;
+            var name = message.Substring(at + marker.Length);
+            name = name.Substring(0, Math.Max(0, name.IndexOf('\'')));
+            if (name.Length == 0 || invocation.ArgumentList.Arguments.Any(a => a.NameColon != null && a.NameColon.Name.Identifier.ValueText == name)) return false;
+
+            var info = model.GetSymbolInfo(invocation);
+            var candidates = info.CandidateSymbols.OfType<IMethodSymbol>().ToList();
+            if (info.Symbol is IMethodSymbol bound) candidates.Insert(0, bound);
+            foreach (var method in candidates)
+            {
+                var parameter = method.Parameters.FirstOrDefault(p => p.Name == name);
+                var attribute = parameter?.GetAttributes().FirstOrDefault(a =>
+                    a.AttributeClass != null && a.AttributeClass.ToDisplayString() == "System.Runtime.InteropServices.DefaultParameterValueAttribute");
+                if (attribute == null || attribute.ConstructorArguments.Length != 1) continue;
+
+                var value = attribute.ConstructorArguments[0];
+                var enumType = parameter.Type as INamedTypeSymbol;
+                if (enumType == null || enumType.TypeKind != TypeKind.Enum || value.Value == null) continue;
+
+                var typeName = "global::" + enumType.ToDisplayString();
+                var field = enumType.GetMembers().OfType<IFieldSymbol>()
+                    .FirstOrDefault(f => f.HasConstantValue && Convert.ToInt64(f.ConstantValue) == Convert.ToInt64(value.Value));
+                var text = field != null ? typeName + "." + field.Name : "(" + typeName + ")" + value.Value;
+
+                var list = invocation.ArgumentList;
+                var insert = (list.Arguments.Count > 0 ? ", " : "") + name + ": " + text;
+                Add(changes, new TextSpan(list.CloseParenToken.SpanStart, 0), insert,
+                    name + " left out by naming a later argument -> " + name + ": " + enumType.Name + "." + (field != null ? field.Name : value.Value.ToString())
+                    + " (its default moved to an overload, for Carbon)");
+                return true;
+            }
+
+            return false;
         }
 
         private static bool TryFixInvocation(Diagnostic diagnostic, InvocationExpressionSyntax invocation,
@@ -716,6 +1055,16 @@ namespace RustFerritePort
                 if (injected.Add("file|" + key)) wantedInFile.Add(key);
             }
 
+            AppendShims(wantedInFile, root, changes, injected, usings, shimContainer, shimFullName);
+        }
+
+        /// <summary>
+        /// Appends the given shims to the plugin's container, creating it after the last line of
+        /// the original when it is not there yet, and imports it with a 'using static'.
+        /// </summary>
+        private void AppendShims(List<string> wantedInFile, CompilationUnitSyntax root, List<Change> changes,
+            HashSet<string> injected, List<UsingDirectiveSyntax> usings, string shimContainer, string shimFullName)
+        {
             var source = root.SyntaxTree.GetText().ToString();
             var newline = source.Contains("\r\n") ? "\r\n" : "\n";
             var markerAt = source.IndexOf(AppendedMarker, StringComparison.Ordinal);
@@ -746,7 +1095,8 @@ namespace RustFerritePort
                     // check exactly that.
                     var block = new StringBuilder();
                     if (source.Length > 0 && !source.EndsWith("\n", StringComparison.Ordinal)) block.Append(newline);
-                    block.Append(newline).Append(AppendedMarker).Append(newline);
+                    // The marker may be there already, with only a '// Reference:' line below it.
+                    if (markerAt < 0) block.Append(newline).Append(AppendedMarker).Append(newline);
                     block.Append("public static class ").Append(shimContainer).Append(newline).Append('{').Append(newline);
                     block.Append(body);
                     block.Append('}').Append(newline);
@@ -1457,6 +1807,470 @@ namespace RustFerritePort
             var count = 1;
             foreach (var c in text) if (c == '\n') count++;
             return count;
+        }
+    }
+
+    /// <summary>
+    /// Compiles a converted plugin the way Carbon for Ferrite compiles it on the server, to tell
+    /// whether it also works there. It follows Carbon's own code (FerriteCompilation and
+    /// ScriptCompilationThread in Carbon.Common, OxideSourceTranslator in Carbon.Oxide):
+    ///   - the source goes through ModFix.FixSource with Carbon's defines, then 'using Ferrite;'
+    ///     joins 'using UnityEngine;', then Carbon's own translator turns Oxide's names into
+    ///     Carbon's (Oxide.Game.Rust.Cui.CuiHelper -> Carbon.Components.CuiHelper);
+    ///   - the references are .NET, the server's bin, of which only the assemblies Carbon
+    ///     publicizes are publicized, Carbon's own assemblies and libraries, its packages and
+    ///     modules, and the extensions with their Oxide types pointed at Carbon's, as Carbon
+    ///     converts them when it loads them;
+    ///   - BasePlayer gets the IPlayer field Carbon.Oxide injects into Assembly-CSharp.
+    /// Carbon's code is the one in the SDK: Carbon.Oxide.dll is loaded to translate, so the
+    /// check follows Carbon when the SDK is updated.
+    /// </summary>
+    public sealed class CarbonCheck
+    {
+        // The assemblies Carbon publicizes on Ferrite: carbon/ferrite/patched on a server, the
+        // ones Carbon.Publicizer's config forces plus Facepunch.Raknet and
+        // Facepunch.SteamNetworking from its default config. Oxide publicizes everything but
+        // System*, Microsoft*, Oxide* and a few more: Ferrite.* are public there, not here.
+        public static readonly string[] PublicizedAssemblies =
+        {
+            "Assembly-CSharp", "Facepunch.Console", "Facepunch.Network", "Facepunch.Nexus", "Facepunch.Ping",
+            "Facepunch.Raknet", "Facepunch.Rcon", "Facepunch.SteamNetworking", "Facepunch.Unity", "Fleck",
+            "Rust.Clans.Local", "Rust.Data", "Rust.FileSystem", "Rust.Global", "Rust.Harmony", "Rust.Localization"
+        };
+
+        // AssemblyManager.RefWhitelist in Carbon.Common, without the Unity assemblies Ferrite lacks.
+        private static readonly string[] Whitelist =
+        {
+            "mscorlib", "netstandard", "System.Core", "System.Data", "System.Drawing", "System.Globalization",
+            "System.Management", "System.Net.Http", "System.Memory", "System.Runtime.CompilerServices.Unsafe",
+            "System.Runtime", "System.Threading.Tasks.Extensions", "System.Xml.Linq", "System.Xml.Serialization",
+            "System.Xml", "System", "Carbon", "Carbon.Common", "Carbon.SDK", "Carbon.Test", "Carbon.Startup",
+            "Carbon.Profiler", "MySql.Data", "MySqlConnector", "protobuf-net.Core", "protobuf-net", "websocket-sharp",
+            "Assembly-CSharp-firstpass", "Assembly-CSharp", "ZString", "Fleck", "Newtonsoft.Json", "Ionic.Zip.Reduced",
+            "Cronos", "BoomlagoonJSON", "Facepunch.BurstCloth", "Facepunch.Console", "Facepunch.Network",
+            "Facepunch.Rcon", "Facepunch.Raknet", "Facepunch.Sqlite", "Facepunch.System", "Facepunch.SteamNetworking",
+            "Facepunch.Unity", "Facepunch.UnityEngine", "Facepunch.Nexus", "Facepunch.Ping", "UniTask",
+            "UniTask.Addressables", "UniTask.DOTween", "UniTask.Linq", "UniTask.TextMeshPro", "Rust.Data",
+            "Rust.FileSystem", "Rust.Global", "Rust.Harmony", "Rust.Localization", "Rust.Platform.Common",
+            "Rust.Platform", "Rust.UI", "Rust.Workshop", "Rust.World", "Rust.Clans", "Rust.Clans.Local",
+            // RefProxy, with Compiler.EnableProxy on (the default)
+            "Carbon.Proxy"
+        };
+
+        // FerriteCompilation.Fix: 'using Ferrite;' after 'using UnityEngine;', on the same line.
+        private static readonly Regex UnityImport = new Regex(@"^([ \t]*using[ \t]+UnityEngine[ \t]*;)", RegexOptions.Multiline);
+
+        // ScriptLoader reads the lines that start exactly so, anywhere in the file.
+        private static readonly Regex ReferenceLine = new Regex(@"^//[ \t]?Reference:(.*)$", RegexOptions.Multiline);
+
+        private readonly Dictionary<string, MetadataReference> _references = new Dictionary<string, MetadataReference>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly string[] _libraryDirectories;
+        private readonly string _serverBin;
+        private readonly string _carbonLib;
+        private readonly Dictionary<string, string> _extensions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<string> _defines;
+        private readonly CSharpParseOptions _parseOptions;
+        private readonly CSharpCompilationOptions _compilationOptions;
+        private readonly MethodInfo _translate;
+        private readonly MethodInfo _mapType;
+        private readonly Mono.Cecil.DefaultAssemblyResolver _resolver = new Mono.Cecil.DefaultAssemblyResolver();
+        private Dictionary<string, string> _typeIndex;
+
+        // What was set up, and what could not be: shown once, before the plugins.
+        public List<string> Notes { get; } = new List<string>();
+        public string CarbonVersion { get; private set; }
+
+        public CarbonCheck(string[] runtimeFiles, string serverBin, string carbonManaged, string[] extensions, bool windowsServer)
+        {
+            _serverBin = serverBin;
+            _carbonLib = System.IO.Path.Combine(carbonManaged, "lib");
+            var modules = System.IO.Path.Combine(carbonManaged, "modules");
+            var packages = System.IO.Path.Combine(carbonManaged, "packages");
+            // ScriptCompilationThread._libraryDirectories, without carbon/ferrite/patched: the
+            // publicized copies are made here, from bin.
+            _libraryDirectories = new[] { _carbonLib, carbonManaged, serverBin, modules, packages };
+
+            foreach (var folder in new[] { serverBin, carbonManaged, _carbonLib, packages })
+                _resolver.AddSearchDirectory(folder);
+            var runtimeFolders = runtimeFiles.Select(System.IO.Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var folder in runtimeFolders) _resolver.AddSearchDirectory(folder);
+
+            var carbon = System.IO.Path.Combine(carbonManaged, "Carbon.dll");
+            CarbonVersion = AssemblyName.GetAssemblyName(carbon).Version.ToString();
+
+            // The translator and the type map are Carbon's own, from its Oxide package, loaded
+            // into the same context as this engine (it resolves Roslyn from Ferrite's bin).
+            var oxidePackagePath = System.IO.Path.Combine(packages, "Carbon.Oxide.dll");
+            var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(CarbonCheck).Assembly)
+                          ?? System.Runtime.Loader.AssemblyLoadContext.Default;
+            var oxidePackage = context.LoadFromAssemblyPath(oxidePackagePath);
+            _translate = oxidePackage.GetType("Oxide.Compatibility.OxideSourceTranslator", true)
+                .GetMethod("Transform", BindingFlags.Public | BindingFlags.Static);
+            _mapType = oxidePackage.GetType("Oxide.Compatibility.OxideTypeMap", true)
+                .GetMethod("Map", BindingFlags.Public | BindingFlags.Static);
+
+            // FerriteCompilation.Collect: .NET first, then bin; the first file of a name wins.
+            var excluded = windowsServer ? "Facepunch.Steamworks.Posix" : "Facepunch.Steamworks.Win64";
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in runtimeFiles) AddFile(files, file, excluded);
+            foreach (var file in System.IO.Directory.GetFiles(serverBin, "*.dll")) AddFile(files, file, excluded);
+
+            var publicized = new HashSet<string>(PublicizedAssemblies, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in files)
+            {
+                _paths[pair.Key] = pair.Value;
+                if (!publicized.Contains(pair.Key))
+                {
+                    _references[pair.Key] = MetadataReference.CreateFromFile(pair.Value);
+                    continue;
+                }
+
+                var options = new Oxide.Publicize.PublicizeOptions { SearchDirectories = new[] { serverBin } };
+                bool patched;
+                var image = Oxide.Publicize.Publicizer.Run(System.IO.File.ReadAllBytes(pair.Value), options, out patched);
+                if (string.Equals(pair.Key, "Assembly-CSharp", StringComparison.OrdinalIgnoreCase))
+                    image = AddCovalencePlayer(image, oxidePackagePath);
+                _references[pair.Key] = MetadataReference.CreateFromImage(image, filePath: pair.Value);
+            }
+
+            // _addReferences: the whitelist, the proxy, the packages and the modules.
+            foreach (var name in Whitelist) Inject(name);
+            foreach (var file in System.IO.Directory.GetFiles(packages, "*.dll")) Inject(System.IO.Path.GetFileNameWithoutExtension(file));
+            if (System.IO.Directory.Exists(modules))
+                foreach (var file in System.IO.Directory.GetFiles(modules, "*.dll")) Inject(System.IO.Path.GetFileNameWithoutExtension(file));
+
+            // The extensions, as Carbon converts them when it loads them.
+            _typeIndex = BuildTypeIndex();
+            foreach (var path in extensions)
+            {
+                var name = System.IO.Path.GetFileNameWithoutExtension(path);
+                _extensions[name] = path;
+                try
+                {
+                    _references[name] = MetadataReference.CreateFromImage(PointOxideTypesAtCarbon(path), filePath: path);
+                }
+                catch (Exception ex)
+                {
+                    Notes.Add(name + ": its Oxide types could not be pointed at Carbon's (" + ex.Message + "); referenced as it is");
+                    _references[name] = MetadataReference.CreateFromFile(path);
+                }
+            }
+
+            // carbon/config.json (CARBON, RUST), the system, Carbon.Oxide (OXIDE_PUBLICIZED),
+            // then Ferrite's own (FERRITE, NET11_0, ...).
+            _defines = new List<string> { "CARBON", "RUST", windowsServer ? "WIN" : "UNIX", "OXIDE_PUBLICIZED" };
+            _defines.AddRange(Ferrite.Mods.ModFix.Defines.Where(d => !_defines.Contains(d)));
+            _parseOptions = new CSharpParseOptions(LanguageVersion.Preview).WithPreprocessorSymbols(_defines);
+            _compilationOptions = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable);
+        }
+
+        private static void AddFile(Dictionary<string, string> files, string file, string excluded)
+        {
+            var name = System.IO.Path.GetFileNameWithoutExtension(file);
+            // FerriteCompilation.IsExcluded
+            if (name.Equals(excluded, StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("ferrite-", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Ferrite.Mods.Analyzers", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Ferrite.Mods.CodeFixes", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase)
+                || files.ContainsKey(name) || !IsAssembly(file))
+                return;
+            files[name] = file;
+        }
+
+        private static bool IsAssembly(string file)
+        {
+            try
+            {
+                using (var stream = System.IO.File.OpenRead(file))
+                using (var reader = new System.Reflection.PortableExecutable.PEReader(stream))
+                {
+                    return reader.HasMetadata && System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(reader).IsAssembly;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private void Inject(string name)
+        {
+            if (_references.ContainsKey(name)) return;
+            foreach (var folder in _libraryDirectories)
+            {
+                var file = System.IO.Path.Combine(folder, name + ".dll");
+                if (!System.IO.File.Exists(file) || !IsAssembly(file)) continue;
+                _references[name] = MetadataReference.CreateFromFile(file);
+                _paths[name] = file;
+                return;
+            }
+        }
+
+        private Mono.Cecil.AssemblyDefinition Read(byte[] image)
+        {
+            return Mono.Cecil.AssemblyDefinition.ReadAssembly(new System.IO.MemoryStream(image),
+                new Mono.Cecil.ReaderParameters { AssemblyResolver = _resolver });
+        }
+
+        private static byte[] Write(Mono.Cecil.AssemblyDefinition assembly)
+        {
+            using (var output = new System.IO.MemoryStream())
+            {
+                assembly.Write(output);
+                return output.ToArray();
+            }
+        }
+
+        // Carbon.Oxide's PackageManifest: [assembly: InjectField("BasePlayer", "IPlayer",
+        // typeof(Oxide.Core.Libraries.Covalence.IPlayer))], which Oxide plugins use.
+        private byte[] AddCovalencePlayer(byte[] image, string oxidePackagePath)
+        {
+            using (var assembly = Read(image))
+            {
+                var module = assembly.MainModule;
+                var basePlayer = module.GetType("BasePlayer");
+                if (basePlayer == null || basePlayer.Fields.Any(f => f.Name == "IPlayer")) return image;
+
+                var package = AssemblyName.GetAssemblyName(oxidePackagePath);
+                var scope = new Mono.Cecil.AssemblyNameReference(package.Name, package.Version);
+                module.AssemblyReferences.Add(scope);
+                var type = new Mono.Cecil.TypeReference("Oxide.Core.Libraries.Covalence", "IPlayer", module, scope);
+                basePlayer.Fields.Add(new Mono.Cecil.FieldDefinition("IPlayer", Mono.Cecil.FieldAttributes.Public, type));
+                return Write(assembly);
+            }
+        }
+
+        // Full name of every top-level type -> the assembly that defines it: Carbon's packages and
+        // own assemblies first, then its libraries, the server and .NET.
+        private Dictionary<string, string> BuildTypeIndex()
+        {
+            var index = new Dictionary<string, string>(StringComparer.Ordinal);
+            var ordered = _paths.OrderBy(p => p.Value.IndexOf(_carbonLib, StringComparison.OrdinalIgnoreCase) >= 0 ? 1
+                : p.Value.IndexOf(_serverBin, StringComparison.OrdinalIgnoreCase) >= 0 ? 2
+                : p.Key.StartsWith("Carbon", StringComparison.OrdinalIgnoreCase) ? 0 : 3);
+            foreach (var pair in ordered)
+            {
+                try
+                {
+                    using (var stream = System.IO.File.OpenRead(pair.Value))
+                    using (var pe = new System.Reflection.PortableExecutable.PEReader(stream))
+                    {
+                        var reader = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+                        foreach (var handle in reader.TypeDefinitions)
+                        {
+                            var definition = reader.GetTypeDefinition(handle);
+                            if (!definition.GetDeclaringType().IsNil) continue;
+                            var space = reader.GetString(definition.Namespace);
+                            var full = (space.Length > 0 ? space + "." : "") + reader.GetString(definition.Name);
+                            if (!index.ContainsKey(full)) index[full] = pair.Key;
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // Not a readable assembly: nothing of it can be the target of a type.
+                }
+            }
+
+            return index;
+        }
+
+        // What Carbon's Oxide assembly conversion does to an extension, as far as compiling
+        // against it goes: every type it takes from an Oxide assembly is taken from the assembly
+        // that defines it on Carbon, under Carbon's name where Carbon renamed it (OxideTypeMap).
+        private byte[] PointOxideTypesAtCarbon(string path)
+        {
+            using (var assembly = Read(System.IO.File.ReadAllBytes(path)))
+            {
+                var module = assembly.MainModule;
+                var scopes = new Dictionary<string, Mono.Cecil.AssemblyNameReference>(StringComparer.OrdinalIgnoreCase);
+                foreach (var type in module.GetTypeReferences().ToList())
+                {
+                    var scope = type.Scope as Mono.Cecil.AssemblyNameReference;
+                    if (type.DeclaringType != null || scope == null) continue;
+                    if (!scope.Name.StartsWith("Oxide.", StringComparison.Ordinal) || scope.Name.StartsWith("Oxide.Ext.", StringComparison.Ordinal)) continue;
+
+                    var full = string.IsNullOrEmpty(type.Namespace) ? type.Name : type.Namespace + "." + type.Name;
+                    var target = (string)_mapType.Invoke(null, new object[] { full }) ?? full;
+                    // Carbon declares some of them in the global namespace (Hash<TKey, TValue>).
+                    var simple = target.Substring(target.LastIndexOf('.') + 1);
+                    if (!_typeIndex.ContainsKey(target) && _typeIndex.ContainsKey(simple)) target = simple;
+
+                    string owner;
+                    if (!_typeIndex.TryGetValue(target, out owner)) continue;
+
+                    Mono.Cecil.AssemblyNameReference reference;
+                    if (!scopes.TryGetValue(owner, out reference))
+                    {
+                        reference = module.AssemblyReferences.FirstOrDefault(a => string.Equals(a.Name, owner, StringComparison.OrdinalIgnoreCase));
+                        if (reference == null)
+                        {
+                            var identity = AssemblyName.GetAssemblyName(_paths[owner]);
+                            reference = new Mono.Cecil.AssemblyNameReference(identity.Name, identity.Version) { PublicKeyToken = identity.GetPublicKeyToken() };
+                            module.AssemblyReferences.Add(reference);
+                        }
+                        scopes[owner] = reference;
+                    }
+
+                    var dot = target.LastIndexOf('.');
+                    type.Namespace = dot < 0 ? "" : target.Substring(0, dot);
+                    type.Name = dot < 0 ? target : target.Substring(dot + 1);
+                    type.Scope = reference;
+                }
+
+                return Write(assembly);
+            }
+        }
+
+        // The source as Carbon compiles it, and for each of its lines the line of the given text
+        // it comes from (0 for a line Carbon added).
+        private string Prepare(string fileName, string text, out int[] lineMap)
+        {
+            var prepared = text;
+            try
+            {
+                var fix = Ferrite.Mods.ModFix.FixSource(fileName, text, new Ferrite.Mods.SourceFixOptions { Defines = _defines.ToList() });
+                prepared = UnityImport.Replace(fix.Text, "$1 using Ferrite;");
+            }
+            catch (Exception)
+            {
+                // Carbon compiles the file as it is when Ferrite's fixer fails.
+            }
+
+            var translated = (string)_translate.Invoke(null, new object[] { null, prepared, _parseOptions });
+            if (translated != null) prepared = translated;
+
+            prepared = MakePluginClassPartial(prepared);
+
+            lineMap = MapLines(text, prepared);
+            return prepared;
+        }
+
+        // ScriptCompilationThread makes the plugin's class (the one with [Info], in a namespace)
+        // partial before compiling it, so that its generated part can join: a second part the
+        // script adds compiles only then. 'partial' goes before 'class', on the same line.
+        private string MakePluginClassPartial(string text)
+        {
+            var root = CSharpSyntaxTree.ParseText(text, _parseOptions).GetCompilationUnitRoot();
+            var plugin = root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault(c =>
+                c.Parent is BaseNamespaceDeclarationSyntax
+                && c.AttributeLists.SelectMany(l => l.Attributes).Any(a =>
+                {
+                    var name = a.Name.ToString();
+                    return name == "Info" || name == "InfoAttribute" || name.EndsWith(".Info", StringComparison.Ordinal);
+                }));
+            if (plugin == null || plugin.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))) return text;
+            return text.Insert(plugin.Keyword.SpanStart, "partial ");
+        }
+
+        /// <summary>
+        /// Pairs the lines of Carbon's source with those of the converted file. Carbon's
+        /// translator rewrites names within their line, adds 'using X = global::Carbon...;' lines
+        /// and drops the 'using' lines of Oxide namespaces it no longer has: the two are walked
+        /// together, skipping on either side the lines that only one has.
+        /// </summary>
+        // A 'using' alias the translator writes: one per type of an Oxide namespace the file
+        // imports (37 for Oxide.Game.Rust.Cui), each on a line of its own.
+        private static readonly Regex TranslatorAlias = new Regex(@"^\s*using\s+@?\w+\s*=\s*global::");
+
+        // How far to look for the line that comes next on the other side.
+        private const int MapLookahead = 64;
+
+        private static int[] MapLines(string before, string after)
+        {
+            var original = before.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+            var changed = after.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+            var map = new int[changed.Length];
+            var i = 0;
+            for (var j = 0; j < changed.Length; j++)
+            {
+                if (i >= original.Length) break;
+                if (changed[j] == original[i])
+                {
+                    map[j] = ++i;
+                    continue;
+                }
+
+                if (TranslatorAlias.IsMatch(changed[j])) continue;
+
+                // Lines only the original has, a dropped 'using': the same line comes further down.
+                var dropped = 0;
+                for (var ahead = 1; ahead <= MapLookahead && i + ahead < original.Length; ahead++)
+                {
+                    if (changed[j] == original[i + ahead]) { dropped = ahead; break; }
+                }
+                if (dropped > 0)
+                {
+                    i += dropped;
+                    map[j] = ++i;
+                    continue;
+                }
+
+                // A line only Carbon has: the original one comes further down on Carbon's side.
+                var added = false;
+                for (var ahead = 1; ahead <= MapLookahead && j + ahead < changed.Length; ahead++)
+                {
+                    if (changed[j + ahead] == original[i]) { added = true; break; }
+                }
+                if (added) continue;
+
+                // Otherwise the same line, rewritten in place.
+                map[j] = ++i;
+            }
+
+            return map;
+        }
+
+        public List<PluginError> Check(string fileName, string text, string[] extraSources)
+        {
+            int[] lineMap;
+            var prepared = Prepare(fileName, text, out lineMap);
+            var tree = CSharpSyntaxTree.ParseText(prepared, _parseOptions, fileName);
+            var trees = new List<SyntaxTree> { tree };
+            for (var index = 0; index < extraSources.Length; index++)
+            {
+                int[] ignored;
+                var name = "requires" + index + ".cs";
+                trees.Add(CSharpSyntaxTree.ParseText(Prepare(name, extraSources[index], out ignored), _parseOptions, name));
+            }
+
+            // '// Reference: X': ScriptCompilationThread looks in the extensions, then in
+            // carbon/managed/lib, then in the server's bin.
+            var references = _references.Values.ToList();
+            foreach (var source in new[] { prepared }.Concat(extraSources))
+            {
+                foreach (Match match in ReferenceLine.Matches(source))
+                {
+                    var name = match.Groups[1].Value.Trim();
+                    if (name.Length == 0 || _references.ContainsKey(name)) continue;
+                    string extension;
+                    if (_extensions.TryGetValue(name, out extension)) continue;
+                    var file = new[] { _carbonLib, _serverBin }.Select(f => System.IO.Path.Combine(f, name + ".dll")).FirstOrDefault(System.IO.File.Exists);
+                    if (file != null) references.Add(MetadataReference.CreateFromFile(file));
+                }
+            }
+
+            var compilation = CSharpCompilation.Create("CarbonPluginCheck", trees, references, _compilationOptions);
+            var errors = new List<PluginError>();
+            foreach (var diagnostic in compilation.GetDiagnostics()
+                         .Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.SourceTree == tree)
+                         .OrderBy(d => d.Location.SourceSpan.Start))
+            {
+                var position = diagnostic.Location.GetLineSpan().StartLinePosition;
+                var line = position.Line < lineMap.Length ? lineMap[position.Line] : 0;
+                errors.Add(new PluginError
+                {
+                    Id = diagnostic.Id,
+                    Line = line,
+                    Column = position.Character + 1,
+                    Message = diagnostic.GetMessage(CultureInfo.InvariantCulture)
+                });
+            }
+
+            return errors;
         }
     }
 }

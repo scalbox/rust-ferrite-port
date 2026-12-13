@@ -47,6 +47,16 @@
     "Approximate": false
   },
   {
+    "Key": "online-players",
+    "File": "online-players.cs",
+    "Note": "Carbon only (#if CARBON): inserted when the Carbon check reports the attribute missing, with hooks added to the plugin's class that fill the fields as Oxide does.",
+    "Triggers": [
+      "OnlinePlayers",
+      "OnlinePlayersAttribute"
+    ],
+    "Approximate": false
+  },
+  {
     "Key": "system-drawing",
     "File": "system-drawing.cs",
     "Note": "Color, Rectangle, Point and Size stay the real ones: they live in System.Drawing.Primitives, which the runtime has.",

@@ -10,28 +10,38 @@
     <platform> is the server's, not the one the converter runs on: both are downloaded the same
     way from Windows and from Linux.
 
-    Two SDKs, each in its own folder under porting/sdk:
+    Three SDKs, each in its own folder under porting/sdk, named
+    <framework>-<engine>-<platform>:
 
-      ferrite-<platform>/   the new-engine branch of the Rust dedicated server (Steam app
-                            258550), DLLs of bin only, plus the Ferrite build of Oxide from
-                            downloads.oxidemod.com extracted over it. Both converters need it.
-      unity-<platform>/     the public branch of the same app, DLLs of
-                            RustDedicated_Data/Managed only, plus the Unity build of Oxide
-                            (release branch) extracted over it. Only the extension converter
-                            needs it, to see what the original types were: an extension
-                            compiled for Unity cites Oxide for Unity too (its Newtonsoft
-                            converters, for example), and without Oxide there nothing tells
-                            what those types are.
+      oxide-ferrite-<platform>/   the new-engine branch of the Rust dedicated server (Steam
+                                  app 258550), DLLs of bin only, plus the Ferrite build of
+                                  Oxide from downloads.oxidemod.com extracted over it. Both
+                                  converters need it.
+      carbon-ferrite-<platform>/  the same DLLs of bin, left as Steam ships them, plus the
+                                  Ferrite build of Carbon from its GitHub release (the carbon
+                                  folder only). The plugin converter checks against it that
+                                  the result also compiles on Carbon. It cannot share bin with
+                                  the Oxide SDK: the Oxide package replaces some of its DLLs
+                                  (Assembly-CSharp with Oxide's hooks, for example), while
+                                  Carbon patches the original ones in memory.
+      oxide-unity-<platform>/     the public branch of the same app, DLLs of
+                                  RustDedicated_Data/Managed only, plus the Unity build of
+                                  Oxide (release branch) extracted over it. Only the extension
+                                  converter needs it, to see what the original types were: an
+                                  extension compiled for Unity cites Oxide for Unity too (its
+                                  Newtonsoft converters, for example), and without Oxide there
+                                  nothing tells what those types are.
+
+    Earlier versions named the first and the last ferrite-<platform> and unity-<platform>: a
+    folder with the old name is renamed, not downloaded again.
 
     The Steam files come through DepotDownloader with a file list, so only the DLLs are
     downloaded (tens of MB) instead of the whole server (more than 10 GB). Steam is accessed
     anonymously: the dedicated server needs no account.
 
-    An SDK already present is used as it is, and Oxide is added to it if it lacks it. With
-    -Update, DepotDownloader sends only the files that changed since the last download, and the
-    Oxide package is downloaded again.
-
-    Carbon is not downloaded yet: the converters build on Oxide.
+    An SDK already present is used as it is, and Oxide or Carbon is added to it if it lacks it.
+    With -Update, DepotDownloader sends only the files that changed since the last download, and
+    the Oxide and Carbon packages are downloaded again.
 #>
 
 # Two blank lines between the help and the first function: with only one, Get-Help would
@@ -41,6 +51,35 @@ $script:RustAppId = 258550
 # Branches of the official Oxide build artifacts: 'ferrite' is Oxide for Ferrite, 'release' the
 # current stable Oxide for Unity.
 $script:OxideArtifactsUrl = 'https://downloads.oxidemod.com/artifacts/Oxide.Rust'
+# The GitHub release of Carbon that holds its Ferrite build. Carbon publishes it apart from its
+# Unity builds, as a test build for the new-engine branch.
+$script:CarbonRepository = 'CarbonCommunity/Carbon'
+$script:CarbonFerriteRelease = 'ferrite_new_engine_build'
+
+function Move-FerriteLegacySdk
+{
+    <#
+        Renames an SDK folder of an earlier version (ferrite-linux, unity-linux) to its current
+        name, together with its file list, so that it is not downloaded again. Nothing happens
+        when the old folder is missing or the new one already exists.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$SdkDir,
+        [Parameter(Mandatory = $true)] [string]$OldName,
+        [Parameter(Mandatory = $true)] [string]$NewName
+    )
+
+    $old = Join-Path $SdkDir $OldName
+    $new = Join-Path $SdkDir $NewName
+    if (-not (Test-Path $old -PathType Container) -or (Test-Path $new)) { return }
+
+    Write-Host "Renaming the SDK folder $OldName to $NewName" -ForegroundColor Cyan
+    Rename-Item $old $NewName
+    if ((Test-Path "$old.filelist.txt") -and -not (Test-Path "$new.filelist.txt"))
+    {
+        Rename-Item "$old.filelist.txt" "$NewName.filelist.txt"
+    }
+}
 
 function Get-FerriteOxideDir
 {
@@ -146,8 +185,8 @@ function Install-FerriteOxidePackage
 function Resolve-FerriteServerSdk
 {
     <#
-        Root of the Ferrite SDK in porting/sdk/ferrite-<platform>: bin with the server DLLs and
-        the Oxide folder. Downloaded when missing, refreshed with -Update.
+        Root of the Oxide SDK for Ferrite in porting/sdk/oxide-ferrite-<platform>: bin with the
+        server DLLs and the Oxide folder. Downloaded when missing, refreshed with -Update.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$SdkDir,
@@ -156,7 +195,8 @@ function Resolve-FerriteServerSdk
         [switch]$Update
     )
 
-    $root = Join-Path $SdkDir "ferrite-$Platform"
+    Move-FerriteLegacySdk -SdkDir $SdkDir -OldName "ferrite-$Platform" -NewName "oxide-ferrite-$Platform"
+    $root = Join-Path $SdkDir "oxide-ferrite-$Platform"
     $engine = [System.IO.Path]::Combine($root, 'bin', 'Ferrite.Engine.dll')
 
     $synced = $false
@@ -187,9 +227,9 @@ function Resolve-FerriteServerSdk
 function Resolve-UnityServerSdk
 {
     <#
-        RustDedicated_Data/Managed of the Unity SDK in porting/sdk/unity-<platform>, with the
-        DLLs of the public branch and Oxide for Unity. Downloaded when missing, refreshed with
-        -Update.
+        RustDedicated_Data/Managed of the Unity SDK in porting/sdk/oxide-unity-<platform>, with
+        the DLLs of the public branch and Oxide for Unity. Downloaded when missing, refreshed
+        with -Update.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$SdkDir,
@@ -198,7 +238,8 @@ function Resolve-UnityServerSdk
         [switch]$Update
     )
 
-    $root = Join-Path $SdkDir "unity-$Platform"
+    Move-FerriteLegacySdk -SdkDir $SdkDir -OldName "unity-$Platform" -NewName "oxide-unity-$Platform"
+    $root = Join-Path $SdkDir "oxide-unity-$Platform"
     $managed = [System.IO.Path]::Combine($root, 'RustDedicated_Data', 'Managed')
 
     $synced = $false
@@ -226,4 +267,86 @@ function Resolve-UnityServerSdk
     }
 
     return $managed
+}
+
+function Install-FerriteCarbonPackage
+{
+    <#
+        Downloads the Ferrite build of Carbon for $Platform from its GitHub release, checks it
+        against the SHA-256 GitHub publishes for it, and puts its carbon folder in $Root, as a
+        server installation does. RustCarbonDedicated, the launcher, is not needed to compile.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$Root,
+        [Parameter(Mandatory = $true)] [string]$Platform
+    )
+
+    $name = 'Carbon.Windows.Debug.Ferrite.zip'
+    if ($Platform -eq 'linux') { $name = 'Carbon.Linux.Debug.Ferrite.tar.gz' }
+
+    $release = Get-FerriteJson "https://api.github.com/repos/$script:CarbonRepository/releases/tags/$script:CarbonFerriteRelease"
+    $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+    if (-not $asset)
+    {
+        throw "No $name in the Carbon release $script:CarbonFerriteRelease"
+    }
+
+    # Extracted next to the SDK, then only its carbon folder moves in: the archive also holds
+    # the launcher, which nothing here uses.
+    $download = Join-Path $Root '.carbon-package'
+    Install-FerritePortableArchive -Uri $asset.browser_download_url -Destination $download `
+        -Description "Carbon for Ferrite ($($release.name))" -HashAlgorithm 'SHA256' `
+        -ExpectedHash (Get-FerriteGitHubAssetHash $asset)
+    try
+    {
+        $extracted = Join-Path $download 'carbon'
+        if (-not (Test-Path ([System.IO.Path]::Combine($extracted, 'managed', 'Carbon.dll'))))
+        {
+            throw "The Carbon package $($asset.browser_download_url) contains no carbon/managed/Carbon.dll"
+        }
+
+        $target = Join-Path $Root 'carbon'
+        if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+        Move-Item $extracted $target
+    }
+    finally
+    {
+        if (Test-Path $download) { Remove-Item $download -Recurse -Force }
+    }
+}
+
+function Resolve-CarbonServerSdk
+{
+    <#
+        Root of the Carbon SDK for Ferrite in porting/sdk/carbon-ferrite-<platform>: bin with
+        the server DLLs as Steam ships them, and the carbon folder. Downloaded when missing,
+        refreshed with -Update.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string]$SdkDir,
+        [Parameter(Mandatory = $true)] [string]$ToolsDir,
+        [ValidateSet('linux', 'windows')] [string]$Platform = 'linux',
+        [switch]$Update
+    )
+
+    $root = Join-Path $SdkDir "carbon-ferrite-$Platform"
+    $engine = [System.IO.Path]::Combine($root, 'bin', 'Ferrite.Engine.dll')
+    $carbon = [System.IO.Path]::Combine($root, 'carbon', 'managed', 'Carbon.dll')
+
+    if ($Update -or -not (Test-Path $engine))
+    {
+        Invoke-FerriteDepotSync -ToolsDir $ToolsDir -Branch 'new-engine' -Platform $Platform `
+            -Destination $root -FileRegex '^bin[\\/][^\\/]+\.dll$'
+        if (-not (Test-Path $engine))
+        {
+            throw "The Steam download left no bin/Ferrite.Engine.dll in $root"
+        }
+    }
+
+    if ($Update -or -not (Test-Path $carbon))
+    {
+        Install-FerriteCarbonPackage -Root $root -Platform $Platform
+    }
+
+    return $root
 }

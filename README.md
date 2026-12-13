@@ -2,21 +2,37 @@
 
 **English** | [Italiano](README.it.md)
 
+> **Related projects, 100% compatible with Oxide and with Carbon for Ferrite:**
+>
+> - **[Rust All-in-One Pterodactyl Egg](https://github.com/scalbox/rust-all-in-one-ferrite-pterodactyl-egg)**:
+>   a single Pterodactyl egg for classic Rust servers and for Ferrite (the `new-engine` branch),
+>   with Vanilla, Oxide and Carbon, and a Docker image made for Ferrite. It installs, updates and
+>   repairs the server and the chosen framework by itself, and on Ferrite keeps the most used
+>   extensions up to date without manual uploads.
+> - **[Oxide.Ext.FerritePort](https://github.com/scalbox/Oxide.Ext.FerritePort)**: an extension to
+>   install on the server, which applies the fixes of these scripts, with the same engines, while
+>   the server loads plugins and extensions. Copy the original files to the server as they are:
+>   the extension fixes them in memory, without changing them, and steps in only where Ferrite's
+>   official fixer (ModFix) falls short.
+>
+> The scripts of this project stay useful to convert and check the files on your PC before
+> uploading them, and for servers where you would rather not add an extension.
+
 Ports Oxide and Carbon plugins (`.cs`) and extensions (`.dll`) written for Unity-based Rust to
 **Ferrite**, the .NET 11 engine of the Rust dedicated server.
 
-- Each file is fixed, verified against Ferrite's own assemblies, and written to a separate
-  folder, ready to copy to the server.
+- Each file is fixed, verified against the assemblies of Ferrite, Oxide and Carbon, and written
+  to a separate folder, ready to copy to the server, with Oxide or with Carbon.
 - The scripts run on **Windows** and on **Linux**, with the same parameters and the same
   results.
 - Everything the scripts need is found on the system or downloaded on first use, as portable
   copies inside the project folder. On Linux, the few system libraries that are missing are
   installed with the distribution's package manager.
 
-> **Status:** Ferrite and its modding frameworks are under active development, and so is this
-> project.
-> - **Oxide** for Ferrite: working.
-> - **Carbon** for Ferrite: testing and development are being finished.
+> **Status:** Ferrite, Oxide and Carbon are updated often, and the scripts follow their updates
+> (see `-UpdateSdk`).
+> - **Oxide** for Ferrite: 100% compatible.
+> - **Carbon** for Ferrite: 100% compatible, as Oxide is.
 
 ## Contents
 
@@ -38,6 +54,7 @@ Ports Oxide and Carbon plugins (`.cs`) and extensions (`.dll`) written for Unity
 - [Full workflow](#full-workflow)
   - [Everything in folders of your choice](#everything-in-folders-of-your-choice)
   - [Converting on a Linux server](#converting-on-a-linux-server)
+- [Common errors on the server](#common-errors-on-the-server)
 - [Parameters](#parameters)
 - [Carbon](#carbon)
 - [Limitations](#limitations)
@@ -52,7 +69,7 @@ Ferrite has no `UnityEngine`. It reproduces Unity's API with the same type names
 `Ferrite.*` namespaces: `Ferrite.Vector3`, `Ferrite.GameObject`,
 `Ferrite.Networking.UnityWebRequest`, and so on.
 
-When Oxide loads a plugin on Ferrite:
+When Oxide or Carbon loads a plugin on Ferrite:
 
 - it runs Ferrite's official fixer (ModFix) in a **reduced mode**;
 - in practice, that only adds `using Ferrite;` next to `using UnityEngine;`;
@@ -77,20 +94,21 @@ The most common cases:
 
 - **ModFix gives up on the file.** On some sources it stops with an internal error, and the
   server log says `ModFix couldn't check this file, which is compiled as it is`: apart from the
-  `using Ferrite;` Oxide adds, the plugin is compiled with no fix at all.
+  `using Ferrite;` Oxide or Carbon adds, the plugin is compiled with no fix at all.
 
 These scripts close that gap. Each comes as a `.ps1` for Windows and a `.sh` for Linux:
 
 - **`Convert-PluginToFerrite`**, for plugin sources (`.cs`):
   - runs ModFix in **full mode**, then fixes what ModFix does not know;
-  - compiles the plugin against Ferrite the way Oxide does on the server, and works from the
-    compiler's own errors, so it also fixes the files ModFix gave up on;
+  - compiles the plugin against Ferrite the way Oxide and Carbon do on the server, and works
+    from the compiler's own errors, so it also fixes the files ModFix gave up on;
   - rebuilds inside the plugin the Unity types Ferrite lacks;
   - reports what is left.
 - **`Convert-ExtensionToFerrite`**, for compiled extensions (`Oxide.Ext.*.dll`), which have
   the same problem and do not load:
   - rewrites the binary with Mono.Cecil, so every Unity reference points to its Ferrite twin;
   - checks that every reference resolves;
+  - avoids what Carbon would refuse at load time, so one DLL works on Oxide and on Carbon;
   - has Ferrite's fixer verify the result;
   - test-loads it on .NET 11.
 
@@ -105,7 +123,7 @@ These scripts close that gap. Each comes as a `.ps1` for Windows and a `.sh` for
   - **Linux** x86_64 with glibc and bash: Debian, Ubuntu, Fedora, RHEL and its rebuilds (Rocky,
     Alma), openSUSE, Arch, and the distributions based on them.
 - An internet connection on first use.
-- About 500 MB of free disk space for the tools and the server SDK.
+- About 600 MB of free disk space for the tools and the server SDK.
 - On Linux, the first time only: root or `sudo`, if some system library is missing (see
   [Linux system packages](#linux-system-packages)).
 
@@ -168,7 +186,8 @@ On **Linux**, the same with the `.sh` launchers:
 ```
 
 The first run downloads what is missing (tools and server SDK) and says so. The converted
-files end up in `porting/ferrite-dll` and `porting/ferrite-plugins`.
+files end up in `porting/ferrite-dll` and `porting/ferrite-plugins`, and are the same for Oxide
+and for Carbon: where to copy them on the server is in [Full workflow](#full-workflow).
 
 ## Project layout
 
@@ -186,7 +205,7 @@ rust-ferrite-port/
 │   ├── shims/                      the Unity types rebuilt inside the plugins, one .cs per group,
 │   │                               and shims.json, the names that insert each group
 │   ├── FerriteToolchain.ps1        finds or downloads pwsh, the .NET runtime, DepotDownloader
-│   ├── FerriteSdk.ps1              downloads the server assemblies
+│   ├── FerriteSdk.ps1              downloads the assemblies of the server, Oxide and Carbon
 │   ├── FerriteModFixHost.ps1       loads Ferrite's official fixer in an isolated context
 │   └── FerriteModFixContext.cs     the load context it uses
 ├── win/
@@ -199,7 +218,7 @@ rust-ferrite-port/
 └── porting/                        created on first use, ignored by git
     ├── ferrite-dll/                converted extensions (default output)
     ├── ferrite-plugins/            converted plugins (default output)
-    ├── sdk/                        downloaded server assemblies
+    ├── sdk/                        downloaded assemblies of the server, Oxide and Carbon
     └── tools/                      downloaded portable tools
 ```
 
@@ -252,19 +271,27 @@ The converters compile and check against the real server assemblies. They are do
 
 | SDK | Contents | Source | Size | Used by |
 |---|---|---|---|---|
-| `ferrite-linux` | the DLLs of `bin` from the `new-engine` branch of the Rust dedicated server | Steam (app 258550), anonymous | ~70 MB | both scripts |
+| `oxide-ferrite-linux` | the DLLs of `bin` from the `new-engine` branch of the Rust dedicated server | Steam (app 258550), anonymous | ~70 MB | both scripts |
 | | the Ferrite build of Oxide, extracted on top | `downloads.oxidemod.com` (no published hash) | ~6 MB | both scripts |
-| `unity-linux` | the DLLs of `RustDedicated_Data/Managed` from the `public` branch | Steam (app 258550), anonymous | ~90 MB | extension script only |
+| `carbon-ferrite-linux` | the same DLLs of `bin`, as Steam ships them | Steam (app 258550), anonymous | ~70 MB | plugin script only |
+| | the Ferrite build of Carbon (its `carbon` folder) | Carbon's GitHub release, SHA-256 checked | ~35 MB | plugin script only |
+| `oxide-unity-linux` | the DLLs of `RustDedicated_Data/Managed` from the `public` branch | Steam (app 258550), anonymous | ~90 MB | extension script only |
 | | the Unity build of Oxide (`release` branch), extracted on top | `downloads.oxidemod.com` (no published hash) | ~13 MB | extension script only |
 
+- **Why two copies of `bin`:** the Oxide package replaces some DLLs of `bin` with its own
+  (`Assembly-CSharp` with Oxide's hooks, for example), while Carbon works on the original ones.
+  Each SDK has the copy its framework expects.
 - **Why Oxide for Unity is in the Unity SDK:** an extension built for Unity also cites Oxide for
   Unity types, such as its Newtonsoft converters. Without them the script cannot tell what those
   types are, and leaves them unresolved. An SDK downloaded without it gets it on the next run.
 - **Other tools included:** Roslyn, Ferrite's fixer (`Ferrite.Mods.Fix.dll`), Mono.Cecil and
   `Oxide.Publicize` all come with these downloads.
-- **Updates:** an SDK already present is used as it is. Rust and Oxide change often: add
+- **Updates:** an SDK already present is used as it is. Rust, Oxide and Carbon change often: add
   `-UpdateSdk` to bring it up to date. Steam then sends only the files that changed, and Oxide
-  is downloaded again.
+  and Carbon are downloaded again.
+- **Earlier versions** named the folders `ferrite-linux` and `unity-linux`: the scripts rename
+  them, without downloading them again.
+- **Only Oxide:** with `-SkipCarbon` the plugin script does not download the Carbon SDK.
 
 On **Windows**:
 
@@ -279,7 +306,8 @@ On **Linux**:
 ```
 
 The plugin script follows `-ServerPlatform`, the system of the server and not the one the
-script runs on: with `-ServerPlatform Windows` it uses a `ferrite-windows` SDK instead.
+script runs on: with `-ServerPlatform Windows` it uses the `oxide-ferrite-windows` and
+`carbon-ferrite-windows` SDKs instead.
 
 ### Using your own server instead
 
@@ -304,6 +332,10 @@ On **Linux**, for a server installed on the same machine:
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -FerriteRoot /home/rust/server
 ```
 
+`-FerriteRoot` names a Ferrite server with **Oxide** installed. For **Carbon**, the scripts
+check against the Carbon SDK downloaded into `porting/sdk` (`carbon-ferrite-linux`), even when
+`-FerriteRoot` points at an Oxide server: the converted files are the same for both.
+
 ## Colors in the output
 
 Both converters use the same colors, each with one meaning:
@@ -311,9 +343,9 @@ Both converters use the same colors, each with one meaning:
 | Color | Meaning | Examples |
 |---|---|---|
 | ![](docs/colors/cyan.svg) Cyan | a file, a step or a group of ModFix reports starts | `=== MyPlugin.cs`, `Downloading ...`, `Relaunching with ...`, `fixed by the script: 3,` |
-| ![](docs/colors/green.svg) Green | all good, nothing to do | `Compiles on Ferrite.`, `nothing to do`, `Written: ...`, `Loading on .NET 11 succeeded.` |
-| ![](docs/colors/yellow.svg) Yellow | check by hand | `check these by hand`, `[APPROXIMATION]`, `Warning: ...`, a `Note:` about what the script could not fix |
-| ![](docs/colors/red.svg) Red | an error: the file does not work, or the script stopped | `Remaining errors (N):`, `Unresolved references on Ferrite`, `Not found: ...` |
+| ![](docs/colors/green.svg) Green | all good, nothing to do | `Compiles on Ferrite (Oxide, Carbon).`, `nothing to do`, `Written: ...`, `Loading on .NET 11 succeeded.` |
+| ![](docs/colors/yellow.svg) Yellow | check by hand | `check these by hand`, `to review`, `[APPROXIMATION]`, `Warning: ...`, a `Note:` about what the script could not fix, `Compiles on Ferrite with Oxide, not with Carbon.` |
+| ![](docs/colors/red.svg) Red | an error: the file does not work, or the script stopped | `Remaining errors (N):`, `Errors on Carbon only (N):`, `Unresolved references on Ferrite`, `Not found: ...` |
 | ![](docs/colors/gray.svg) Gray | a detail | a fix of the script, a `Note:` about what it did, the rule and lines of a ModFix report |
 | ![](docs/colors/darkgray.svg) Dark gray | a secondary detail | the text before (`-`) and after (`+`) a fix, `ModFix said: ...`, `Requires ...` |
 | ![](docs/colors/darkcyan.svg) Dark cyan | a link | Facepunch's migration guide |
@@ -346,11 +378,48 @@ name, to `porting/ferrite-dll`. For each DLL the script:
    twin become `System.Object`, and the calls that use them become no-ops.
 3. Retargets base-library types that live in a different assembly on .NET 11 than on Mono.
 4. Checks that every type and member reference left resolves against Ferrite, Oxide and .NET 11.
+   On Carbon, Carbon itself translates the references to Oxide into its own when it loads the
+   extension.
 5. Adds `IgnoresAccessChecksTo` where the extension uses non-public game members: it was
    compiled against a publicised Assembly-CSharp, and .NET 11 enforces access rules.
-6. Has Ferrite's official fixer (`ModFix.FixAssembly`) check the result, the same call Oxide
-   makes when it loads an extension.
-7. Loads it for real on .NET 11, to catch the errors only loading reveals.
+6. Makes public the extension's overrides of protected game members. Carbon makes those members
+   public when the server starts, and refuses a type whose override stays protected
+   (`Derived method ... cannot reduce access`). An override may be more public than its base
+   member, so the same DLL loads on Oxide too.
+7. Moves to an overload the default values of .NET enums, such as
+   `StringComparison comparison = StringComparison.OrdinalIgnoreCase`. Carbon rewrites every
+   extension when it loads it, without looking in .NET's own folder, and stops on such a default
+   (`Failed to resolve System.StringComparison`). The parameter loses its default, and an
+   overload without it calls the method with the same value: a plugin that leaves the argument
+   out calls the overload, on Oxide and on Carbon. A call that skips the parameter by naming a
+   later one, such as `AddGroups("x", search: ...)`, is completed by the plugin script with the
+   same value (`comparison: StringComparison.OrdinalIgnoreCase`), which the extension script
+   leaves on the parameter. For a method of an extension:
+
+   ```csharp
+   // Before: Carbon cannot rewrite the default value of comparison
+   public void AddGroups(string filter = null, StringComparison comparison = StringComparison.OrdinalIgnoreCase,
+                         AutoCompleteSearchMode search = AutoCompleteSearchMode.StartsWith)
+
+   // After: the same method, with comparison required and its old value kept as a mark
+   public void AddGroups(string filter = null, [DefaultParameterValue(5)] StringComparison comparison,
+                         AutoCompleteSearchMode search = AutoCompleteSearchMode.StartsWith)
+
+   // Added: one overload for each call that stops before comparison, with the same value
+   public void AddGroups() { AddGroups(null, StringComparison.OrdinalIgnoreCase, AutoCompleteSearchMode.StartsWith); }
+   public void AddGroups(string filter) { AddGroups(filter, StringComparison.OrdinalIgnoreCase, AutoCompleteSearchMode.StartsWith); }
+   ```
+
+   The plugins call it as before: `AddGroups()` and `AddGroups("x")` reach the overloads,
+   `AddGroups("x", StringComparison.Ordinal)` the method itself, always with the same values. The
+   body of the method and the rest of the extension do not change.
+8. Moves to `CSPlugin` the calls of `AddCovalenceCommand` and `AddUniversalCommand` made by a
+   class that derives from `CSPlugin`. Carbon has these methods in `RustPlugin`, not in `Plugin`
+   (`Method not found: ... Plugin.AddCovalenceCommand`), and maps `CSPlugin` to `RustPlugin`;
+   on Oxide the call finds them in `Plugin`, the base class of `CSPlugin`.
+9. Has Ferrite's official fixer (`ModFix.FixAssembly`) check the result, the same call Oxide and
+   Carbon make when they load an extension.
+10. Loads it for real on .NET 11, to catch the errors only loading reveals.
 
 At the end the script prints a table, one row per extension, and then two times, as hh:mm:ss:
 
@@ -367,8 +436,8 @@ Total time:      00:00:31 (setup, downloads and conversion)
 - **Outcome**: `written` when the converted DLL was written, `written, unresolved left` when
   `-AllowUnresolved` wrote it with references still unresolved, `not written` when unresolved
   references stopped it, `cannot convert` on errors. With `-VerifyOnly`: `ready` or `not ready`.
-- **Ferrite**: the verdict of Ferrite's fixer, the check Oxide runs when it loads the
-  extension: `accepted as is`, `fixed at load` (it would still change something), `refused`
+- **Ferrite**: the verdict of Ferrite's fixer, the check Oxide and Carbon run when they load
+  the extension: `accepted as is`, `fixed at load` (it would still change something), `refused`
   (the server will not load it), `not checked`.
 - **Loading**: whether loading it on .NET 11 `succeeded` or `failed`.
 - **Degraded**: the calls that have no Ferrite equivalent and became no-ops: the rest of the
@@ -442,9 +511,9 @@ On **Linux**:
 
 Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
 
-1. Adds `using Ferrite;` next to `using UnityEngine;`, as Oxide does on the server, but at
-   the start of the line (`using Ferrite; using UnityEngine;`): Oxide looks for it only there,
-   and would otherwise add it a second time.
+1. Adds `using Ferrite;` next to `using UnityEngine;`, as Oxide and Carbon do on the server,
+   but at the start of the line (`using Ferrite; using UnityEngine;`): so neither Oxide nor
+   Carbon adds it a second time.
 2. Runs Ferrite's official fixer (`ModFix.FixSource`), which rewrites qualified
    `UnityEngine.*` names into `Ferrite.*`.
 3. Compiles the plugin against Ferrite and Oxide, with the references publicised exactly as
@@ -465,7 +534,8 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
    - *Other cases* (two candidates, none, no flags argument) are reported instead.
 6. Points the `// Reference: Unity.Mathematics` and `// Reference: Unity.Burst` lines to the
    Ferrite assembly that holds the same namespace (`Ferrite.Mathematics`, `Ferrite.Jobs`). Those
-   DLLs do not exist on Ferrite, and the lines stop Oxide from compiling the plugin.
+   DLLs do not exist on Ferrite, and with those lines the plugin does not compile, on Oxide or
+   on Carbon.
 7. Fixes the errors it recognises, looking at the real type of each symbol. For example:
    - `GetComponent("Name")`;
    - `UnityWebRequest.Post` with a dictionary or a multipart form;
@@ -479,8 +549,24 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
    - the subset of `System.Drawing` plugins use;
    - components that stand in for `Rigidbody.maxLinearVelocity` and for the linear drives of
      `ConfigurableJoint` (see *Limitations*).
-9. Compiles again, as long as there is something left it knows how to fix, then writes the file
-   and lists the remaining errors, which need a look by hand.
+9. Compiles again, as long as there is something left it knows how to fix.
+10. Writes `// Reference: JetBrains.Annotations` in the plugins that use JetBrains' attributes
+    (`[UsedImplicitly]`, `[CanBeNull]`, ...). On Unity they came with the game; on Ferrite Oxide
+    gives the DLL to every plugin, Carbon only to those that ask for it with that line. It goes
+    on a blank line at the top of the file, so no line moves.
+11. Compiles the result once more the way Carbon for Ferrite does (see [Carbon](#carbon)).
+    Where Carbon lacks an Oxide API, or has it with another signature, the script rewrites the
+    line into code both accept:
+    - an Oxide method passed as a delegate, such as `AddToGroup = permission.AddUserGroup;`,
+      becomes a lambda, `(a, b) => permission.AddUserGroup(a, b)`;
+    - `Interface.Oxide.PluginLoaded(p)` becomes `(p != null && p.IsLoaded)`;
+    - `library.GetFunction("Name")` becomes `library.GetType().GetMethod("Name")`, an
+      approximation;
+    - a field marked `[OnlinePlayers]`, which Oxide fills with the online players and Carbon
+      does not know: the script rebuilds the attribute and adds, for Carbon only, hooks that
+      fill the field as Oxide does (see [Carbon](#carbon)).
+12. Writes the file and lists the remaining errors, for Oxide and for Carbon, which need a look
+    by hand.
 
 The converted file keeps **the original's lines at their original numbers**:
 
@@ -517,11 +603,14 @@ pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs
 # A plugin with '// Reference: MyLibrary': -Reference gives the DLL to compile against
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -Reference D:\Libraries\MyLibrary.dll
 
-# Plugins for a server that runs on Windows (a ferrite-windows SDK is downloaded on first use)
+# Plugins for a server that runs on Windows (the Windows SDKs are downloaded on first use)
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -ServerPlatform Windows
 
 # Only the fixes of this script, without Ferrite's official fixer
 pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins\MyPlugin.cs -NoModFix
+
+# Only for Oxide: no check on Carbon, and no Carbon SDK to download
+pwsh -NoProfile -File .\Convert-PluginToFerrite.ps1 -Path D:\Plugins -SkipCarbon
 ```
 
 The same on **Linux**:
@@ -553,6 +642,9 @@ The same on **Linux**:
 
 # Only the fixes of this script, without Ferrite's official fixer
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins/MyPlugin.cs -NoModFix
+
+# Only for Oxide: no check on Carbon, and no Carbon SDK to download
+./Convert-PluginToFerrite.sh -Path /home/rust/plugins -SkipCarbon
 ```
 
 ### Reading the summary
@@ -560,11 +652,11 @@ The same on **Linux**:
 At the end the script prints a table, one row per plugin, and then two times, as hh:mm:ss:
 
 ```
-Plugin           Fixes ModFix                              Approximate Errors
-------           ----- ------                              ----------- ------
-MyPlugin.cs          0                                               0      0
-MyOtherPlugin.cs     7 FER2002 x2, FER2003 x2, FER2004 x11           3      0
-MyThirdPlugin.cs    12                                               0      2
+Plugin           Fixes ModFix                              Approximate Errors Carbon errors
+------           ----- ------                              ----------- ------ -------------
+MyPlugin.cs          0                                               0      0             0
+MyOtherPlugin.cs     7 FER2002 x2, FER2003 x2, FER2004 x11           3      0             0
+MyThirdPlugin.cs    12                                               0      2             2
 
 Conversion time: 00:00:58
 Total time:      00:01:20 (setup, downloads and conversion)
@@ -584,14 +676,15 @@ wrong parameter, or a `-Path` that holds no plugin to convert.
   - It only ships **ModFix**, its official fixer for code written for Unity
     (`bin/Ferrite.Mods.Fix.dll`), as a library that others call.
   - The server never runs it on plugins by itself.
-- **Oxide**, the plugin framework running on the server: **changes plugins at every load.**
+- **Oxide or Carbon**, the plugin framework running on the server: **changes plugins at every
+  load.**
   - It calls Ferrite's ModFix in a **reduced mode**: in practice it adds `using Ferrite;` and
-    little else.
+    little else. Carbon also translates Oxide's names into its own.
   - It works in memory, on the code it compiles: the `.cs` file on disk stays as it is.
 - **This script**, `Convert-PluginToFerrite`, run on your PC: **changes plugins once**,
   before they go to the server.
   - It calls the same ModFix of Ferrite in **full mode**, which changes much more.
-  - It adds fixes of its own that neither Ferrite nor Oxide make.
+  - It adds fixes of its own that neither Ferrite nor Oxide nor Carbon make.
   - It writes the converted file.
 
 So the summary counts the script's work only, in two columns:
@@ -599,8 +692,8 @@ So the summary counts the script's work only, in two columns:
 - *ModFix*: what Ferrite's fixer changed when the script called it;
 - *Fixes*: the script's own changes.
 
-What Oxide does on the server comes on top, at load time, and in a converted plugin finds little
-or nothing left to change.
+What Oxide or Carbon does on the server comes on top, at load time, and in a converted plugin
+finds little or nothing left to change.
 
 The columns:
 
@@ -613,14 +706,18 @@ The columns:
   - the qualified `UnityEngine.*` names Ferrite's fixer left.
 
   These fixes exist only in the converted file. If the original, unconverted plugin is put on
-  the server, Oxide makes none of them: that is why such a plugin often fails to compile there.
+  the server, neither Oxide nor Carbon makes any of them: that is why such a plugin often fails
+  to compile there.
 - **ModFix:** changes made by Ferrite's fixer, called by the script in full mode, grouped by
   rule. `FER2004 x11` means that rule was applied 11 times. Empty when there was nothing to
   change, or when the fixer gave up on the file (the detail says so).
 - **Approximate:** how many of the *Fixes* compile but do not behave exactly as on Unity (see
   *Limitations*). Check them in game.
-- **Errors:** compile errors left after the conversion. Above 0, the plugin does not compile yet
-  and needs a look by hand, and the script ends with exit code 1.
+- **Errors:** compile errors left after the conversion, on Oxide. Above 0, the plugin does not
+  compile yet and needs a look by hand, and the script ends with exit code 1.
+- **Carbon errors:** compile errors of the same file on Carbon, those Oxide has too included.
+  Above 0, the script ends with exit code 1. `-` when the check on Carbon did not run
+  (`-SkipCarbon`, or no Carbon SDK).
 
 The rules of Ferrite's fixer seen most often:
 
@@ -636,8 +733,8 @@ In the example:
 - `MyOtherPlugin.cs` got 15 changes from Ferrite's fixer (2 + 2 + 11) and 7 from the script,
   3 of which are approximations. It compiles; test the approximations in game.
 - `MyThirdPlugin.cs` got 12 changes from the script, none from Ferrite's fixer, and still has 2
-  errors: it does not compile yet. A frequent cause is a plugin declared with `// Requires:`
-  that the script did not find: pass it with `-With`.
+  errors, the same on Oxide and on Carbon: it does not compile yet. A frequent cause is a plugin
+  declared with `// Requires:` that the script did not find: pass it with `-With`.
 
 Above the table, a block starting with `=== MyPlugin.cs` gives the detail of each plugin:
 
@@ -655,7 +752,10 @@ Above the table, a block starting with `=== MyPlugin.cs` gives the detail of eac
   keeps the full text;
 - `Note:` lines: in gray what the script did, for example when `using Ferrite;` was added; in
   yellow what it could not fix, for example a reflection call that returns null on Ferrite;
-- `Compiles on Ferrite.`, or `Remaining errors (N):` with line, column, code and message of each.
+- `Remaining errors (N):`, the errors on Oxide, with line, column, code and message of each;
+- `Errors on Carbon only (N):`, the errors Carbon has and Oxide has not, the same way;
+- last, the outcome: `Compiles on Ferrite (Oxide, Carbon).` in green when both compile it, or
+  `Compiles on Ferrite with Oxide, not with Carbon.` in yellow when only one does.
 
 ModFix looks at the original plugin, before the script's own fixes, so some of what it reports
 is already settled in the converted file. The script checks each report there, on its line, and
@@ -698,12 +798,12 @@ sorts the reports into groups:
 
 ### Why -ExtensionDir
 
-- The downloaded SDK holds Rust and Oxide only, no third-party extensions.
+- The downloaded SDK holds Rust, Oxide and Carbon only, no third-party extensions.
 - A plugin that uses an extension's types does not compile without it.
 - So `-ExtensionDir` passes the extensions that really run on the server, normally the converted
   ones in `porting/ferrite-dll`.
 
-With `-FerriteRoot` pointing at a real server:
+With `-FerriteRoot` pointing at a real Oxide server:
 
 - the extensions found there are passed too, and those in `-ExtensionDir` replace the ones with
   the same name;
@@ -732,11 +832,16 @@ On **Linux**:
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins -With /home/rust/plugins/libraries -ExtensionDir porting/ferrite-dll
 ```
 
-Then, on the server:
+Then, on the server, the converted files are the same for Oxide and for Carbon; only the folders
+differ:
 
-- the content of `porting/ferrite-dll` goes where the server keeps its extensions: the Oxide
-  folder, next to `Oxide.Core.dll`, or `.aio-ferrite/extensions` on the AIO Pterodactyl egg;
-- the content of `porting/ferrite-plugins` goes into Oxide's plugins folder.
+| | Oxide | Carbon |
+|---|---|---|
+| extensions (`porting/ferrite-dll`) | the Oxide folder, next to `Oxide.Core.dll`, or `.aio-ferrite/extensions` on the AIO Pterodactyl egg | `carbon/extensions` |
+| plugins (`porting/ferrite-plugins`) | `oxide/plugins` | `carbon/plugins` |
+
+Both Oxide and Carbon load extensions only when the server starts: restart it after copying
+them.
 
 On Linux the scripts can also run on the server machine itself: see
 [Converting on a Linux server](#converting-on-a-linux-server).
@@ -779,12 +884,14 @@ downloaded only once.
 
 ### Converting on a Linux server
 
-On the Linux machine of a Ferrite server with Oxide, the scripts can work on the server's own
-folders:
+On the Linux machine of a Ferrite server, with Oxide or with Carbon, the scripts can work on the
+server's own folders:
 
-- `-FerriteRoot` checks everything against the server itself, so nothing is downloaded for it,
-  and the plugins compile against the extensions the server really has;
-- `-OutputPath` writes the converted files where Oxide loads them.
+- with **Oxide**, `-FerriteRoot` checks everything against the server itself, so nothing is
+  downloaded for it, and the plugins compile against the extensions the server really has;
+- with **Carbon**, the check uses the Carbon SDK, and `-ExtensionDir` names the server's
+  extensions;
+- `-OutputPath` writes the converted files where Oxide or Carbon loads them.
 
 Keep the Unity originals in a folder of their own, outside the server: the converted files take
 their place.
@@ -799,6 +906,77 @@ their place.
 
 Oxide loads extensions only when the server starts: restart it after step 1.
 
+On a server with **Carbon**:
+
+```bash
+# 1. Extensions, into Carbon's extensions folder
+./Convert-ExtensionToFerrite.sh -Path /home/rust/unity/extensions -OutputPath /home/rust/server/carbon/extensions
+
+# 2. Plugins, checked against the extensions just written, into Carbon's plugins folder
+./Convert-PluginToFerrite.sh -Path /home/rust/unity/plugins -With /home/rust/unity/plugins/libraries -ExtensionDir /home/rust/server/carbon/extensions -OutputPath /home/rust/server/carbon/plugins
+```
+
+Carbon too loads extensions only when the server starts: restart it after step 1.
+
+## Common errors on the server
+
+The errors seen most often in the log of Oxide or Carbon, their cause and what to do. In most
+cases the file on the server is still the original, unconverted one: the fix is to convert it
+and upload the result.
+
+| Error in the log | Where | Cause | What to do |
+|---|---|---|---|
+| `The type or namespace name 'UnityEngine' could not be found`, `'Vector3' is an ambiguous reference between 'Ferrite.Vector3' and 'UnityEngine.Vector3'` | Oxide, Carbon | plugin not converted, or Unity DLLs copied to the server | convert the plugin; remove the Unity DLLs from the server |
+| `There is no argument given that corresponds to the required parameter 'nonReadable' of 'UnityWebRequestTexture.GetTexture(string, bool)'` | Oxide, Carbon | on Ferrite, `GetTexture` always takes two arguments | convert the plugin |
+| `No overload for method 'FindObjectsOfType' takes 1 arguments` | Oxide, Carbon | Ferrite has no version that takes `typeof(T)` | convert the plugin |
+| `There is no argument given that corresponds to the required parameter 'alphaMin' of 'Random.ColorHSV(...)'` | Oxide, Carbon | on Ferrite, `ColorHSV` takes all 8 arguments | convert the plugin |
+| `'Vector3' does not contain a definition for 'fwd'`, `'Matrix4x4' does not contain a definition for 'LookAt'` | Oxide, Carbon | Unity names that Ferrite does not have | convert the plugin |
+| `The call is ambiguous between the following methods or properties: 'string.Join(...)'` | Oxide, Carbon | on .NET 11, `string.Join` has more versions | convert the plugin |
+| `The type name 'Graphics' could not be found in the namespace 'System.Drawing'. This type has been forwarded to assembly 'System.Drawing.Common'` | Oxide, Carbon | .NET 11 on Linux has no `System.Drawing.Common` | convert the plugin: the script rebuilds the part plugins use |
+| `The type or namespace name 'MultipartFormDataSection' could not be found`, `'WWWForm' does not contain a definition for 'AddBinaryData'` | Oxide, Carbon | Ferrite does not have Unity's multipart forms | convert the plugin |
+| `The type or namespace name 'DownloadHandlerScript' could not be found` | Oxide, Carbon | Ferrite does not have `DownloadHandlerScript` | convert the plugin: the script rebuilds it, with its members `protected` as on Unity |
+| `The type or namespace name 'NavMeshObstacle' could not be found` | Oxide, Carbon | Ferrite does not have `NavMeshObstacle` | convert the plugin (it is an approximation, see [Limitations](#limitations)) |
+| `'Rigidbody' does not contain a definition for 'maxLinearVelocity'`, `Property or indexer 'Rigidbody.automaticInertiaTensor' cannot be assigned to -- it is read only` | Oxide, Carbon | Unity properties that are missing or read-only on Ferrite | convert the plugin |
+| `'ConfigurableJoint' does not contain a definition for 'xDrive'` | Oxide, Carbon | Ferrite does not expose the joint's linear drives | convert the plugin |
+| `'PhysicsScene' does not contain a definition for 'Raycast'` | Oxide, Carbon | on Ferrite, the queries of `PhysicsScene` are in `Physics` | convert the plugin |
+| `Null method for ...` (Harmony) | Oxide, Carbon | the plugin looks up through reflection a member that is no longer public on Ferrite | convert the plugin: the script adds `BindingFlags.NonPublic` where needed |
+| `Unrelated classes cannot describe the same non-null object: ... parameter __instance bound to __instance ...` | Oxide, Carbon | a Harmony patch has an `__instance` of a class unrelated to the patched one, such as `ScientistNPC __instance` in a patch of `TunnelDweller`; Harmony 2 on Unity accepted it, Harmony 3 on Ferrite refuses the patch | convert the plugin: the script puts the patched class (`TunnelDweller __instance`) |
+| `ModFix couldn't check this file, which is compiled as it is` | Oxide | Ferrite's fixer gave up on the file, which is compiled without fixes | convert the plugin: the script fixes it anyway |
+| `Argument 2: cannot convert from 'out string' to 'out System.Collections.Generic.HashSet<string>'` | Oxide | on Ferrite, Oxide's `PluginErrors` has `HashSet<string>` as its value type | convert the plugin: the script writes `out var` |
+| `Argument 1: cannot convert from 'string' to 'System.Type'` | Oxide, Carbon | on Ferrite, `GetComponent` and `ScriptableObject.CreateInstance` do not take the type's name as a string | convert the plugin |
+| `Argument 2: cannot convert from 'System.Collections.Generic.Dictionary<string, string>' to 'Ferrite.WWWForm'` | Oxide, Carbon | Ferrite has no `UnityWebRequest.Post` taking a dictionary of fields | convert the plugin: the script builds a `WWWForm` with the same fields |
+| `No overload for method 'Store' takes 3 arguments` | Oxide, Carbon | on Ferrite, `FileStorage.server.Store` has other parameters | convert the plugin: the script uses `StoreByCrc`, where it exists |
+| `'Workbench' does not contain a definition for 'ExperimentComplete'` | Oxide, Carbon | a feature the game removed | nothing to convert (see [Limitations](#limitations)) |
+| `'MyPlugin.MySpawnGroup.Spawn(int)': cannot change access modifiers when overriding 'public' inherited member 'SpawnGroup.Spawn(int)'` | Oxide, Carbon | the server makes the game's protected members public, and the plugin's `protected` override no longer matches | convert the plugin: the script makes the override `public` |
+| `There is no argument given that corresponds to the required parameter 'comparison' of '...AddGroups(...)'` | Oxide, Carbon | the plugin skips a parameter of an extension by naming a later argument, and the converted extension moved that parameter's default value to an overload | convert the plugin with the converted extension in `-ExtensionDir`: the script adds the argument with the same value |
+| `cannot change access modifiers when overriding 'protected' inherited member 'DownloadHandlerScript.ReceiveData(...)'`, `'ConfigurableJoint' does not contain a definition for '_px'` | Carbon | plugin converted with an earlier version of the scripts, which wrote code valid on Oxide only | convert the plugin again |
+| `The type or namespace name 'JetBrains' could not be found` | Carbon | the plugin uses `[UsedImplicitly]`, `[CanBeNull]`, ... and Carbon does not pass it JetBrains.Annotations | convert the plugin: the script adds `// Reference: JetBrains.Annotations` |
+| `The type or namespace name 'OnlinePlayersAttribute' could not be found` | Carbon | the plugin uses `[OnlinePlayers]`, which Carbon does not have | convert the plugin (see [Carbon](#carbon)) |
+| `'OxideMod' does not contain a definition for 'PluginLoaded'`, `'Library' does not contain a definition for 'GetFunction'`, `No overload for 'AddUserGroup' matches delegate` | Carbon | Oxide APIs that Carbon lacks, or has with another signature | convert the plugin |
+| `'CSharpPluginLoader' does not contain a definition for '...'`, `The type or namespace name 'FSWatcher' could not be found`, `'RustPlugin' does not contain a definition for 'Watcher'`, `The name 'LoadedPlugins' does not exist in the current context` | Carbon | the plugin does not use the plugin API, but extends Oxide's own loader: it is written for Oxide's internals | nothing to convert: on Carbon, an equivalent plugin written for Carbon is needed |
+| `Enclosing type(s) not found` | Oxide, Carbon | an obfuscated extension has types nested in `<Module>`, which .NET 11 refuses | convert the extension |
+| `attempting to implement an inaccessible interface`, `MethodAccessException` | Oxide, Carbon | an extension uses non-public game members, and .NET 11 checks access | convert the extension |
+| `Derived method '...' in type '...' cannot reduce access` | Carbon | an extension overrides a protected game member, which Carbon makes public | convert the extension |
+| `Failed to resolve System.StringComparison` | Carbon | an extension has a parameter whose default value is a .NET enum | convert the extension |
+| `Method not found: 'Void Carbon.Plugins.Plugin.AddCovalenceCommand(...)'` | Carbon | an extension registers commands with a method Carbon has in `RustPlugin`, not in `Plugin` | convert the extension |
+| `Could not load file or assembly 'Oxide.References'` | Carbon | an extension has JSON attributes with named enum arguments | it is how Carbon behaves (see [Limitations](#limitations)) |
+| `Failed to call hook 'OnServerSave' ... Object reference not set to an instance of an object` | Oxide, Carbon | usually not the save itself: the plugin did not load its configuration or data at startup | look higher in the log for the loading error of that plugin or of its extension |
+| `The type or namespace name 'MyLibrary' could not be found`, `The name 'MyExtensionHooks' does not exist in the current context` | Oxide, Carbon | the plugin uses an extension or a plugin (`// Requires: MyLibrary`) that is not on the server, or was not converted | copy the converted extension or the required plugin to the server |
+| `Couldn't find required plugin 'MyLibrary' for 'MyPlugin', retrying..` | Carbon | load order: the required plugin is not ready yet | nothing, if `MyPlugin` loads afterwards; otherwise fix `MyLibrary` first |
+| `Assembly referenced by MyPlugin plugin does not exist: Unity.Mathematics.dll` | Oxide | a `// Reference: Unity.X` line for a DLL Ferrite does not have | convert the plugin: the script points the line to the Ferrite DLL |
+
+The `warning FER20xx` warnings of Ferrite's fixer, such as `'WWWForm' isn't on Ferrite's
+server`, do not block the plugin: the script checks them one by one against the converted file
+and says which are already taken care of (see [Reading the summary](#reading-the-summary)).
+
+**Line numbers on Carbon.** Carbon numbers the source after translating it, and the translator
+adds `using ... = global::Carbon...;` lines at the top. That is why the line numbers in Carbon's
+log may not match the file: look for the name of the method the error names. In Oxide's log they
+do match, because the script keeps the original lines at their numbers.
+
+**Extensions.** Both Oxide and Carbon load extensions only at startup: after copying a converted
+one, restart the server before reading the log again.
+
 ## Parameters
 
 The parameters are the same for the `.ps1` and the `.sh` launcher of each script.
@@ -812,9 +990,10 @@ The parameters are the same for the `.ps1` and the `.sh` launcher of each script
 |---|---|---|
 | `-Path` | both | files or folders to convert; several entries separated by commas |
 | `-OutputPath` | both | where to write; default `porting/ferrite-dll` or `porting/ferrite-plugins` |
-| `-FerriteRoot` | both | a Ferrite server with Oxide, instead of the downloaded SDK |
+| `-FerriteRoot` | both | a Ferrite server with Oxide, instead of the downloaded Oxide SDK; for Carbon the Carbon SDK is always used |
 | `-SdkDir` | both | where the server SDK is downloaded; default `porting/sdk` |
 | `-UpdateSdk` | both | brings the downloaded SDK up to date before converting |
+| `-SkipCarbon` | plugins | does not check the result on Carbon, and does not download the Carbon SDK |
 | `-ToolsDir` | both | where portable tools are downloaded; default `porting/tools` |
 | `-RuntimeDir` | both | a .NET 11 runtime folder to use instead of the one found automatically |
 | `-Recurse` | plugins | with a folder in `-Path`, includes its subfolders |
@@ -846,11 +1025,65 @@ too.
 
 ## Carbon
 
-- Carbon runs Oxide plugins and Oxide extensions, so the files these scripts produce are
-  expected to work on Carbon for Ferrite too.
-- Testing on Carbon and the related development are being finished.
-- Until then the scripts download and compile against Oxide for Ferrite only, not against
-  Carbon.
+Carbon runs Oxide plugins and Oxide extensions, and the scripts produce **one file for both**:
+there is no Carbon version and Oxide version of a plugin or an extension. The scripts run on
+your PC and do not know which server the files will go to, so what they write works on Oxide
+and on Carbon alike.
+
+**Plugins.** After compiling a converted plugin the way Oxide does, the plugin script compiles it
+again the way Carbon for Ferrite does on the server, from the `carbon-ferrite-linux` SDK:
+
+- Ferrite's fixer runs with Carbon's defines (`CARBON`, `OXIDE_PUBLICIZED`, ...), so the code
+  under `#if CARBON`, which Oxide never compiles, is checked too;
+- Carbon's own translator, loaded from the SDK, turns Oxide's names into Carbon's, as on the
+  server;
+- the references are Carbon's: its assemblies, its libraries, its packages and modules, the
+  extensions, and the server's DLLs. Only those Carbon makes public are publicised
+  (`Assembly-CSharp`, `Facepunch.*`, `Rust.*`, `Fleck`), while Oxide makes public the
+  `Ferrite.*` ones too.
+
+That last difference decides what the script writes: its fixes and the types it rebuilds use
+only what is accessible on both. A plugin that compiles on one and not on the other is reported
+in yellow, with `Errors on Carbon only (N):` listing the errors Carbon has and Oxide has not.
+
+**`[OnlinePlayers]`.** On Oxide, a plugin field marked this way is filled by Oxide itself: one
+entry per online player when the plugin loads, one more when a player connects, one less on the
+tick after a player disconnects. Carbon has neither the attribute nor that code. The script
+rebuilds the attribute in the plugin's container and adds, after the last line of the original,
+a second part of the plugin's class with three hooks that do the same, all under `#if CARBON`:
+
+```csharp
+#if CARBON
+namespace Oxide.Plugins
+{
+    public partial class MyPlugin
+    {
+        [global::HookMethod("Init")]
+        private void FerriteOnlinePlayersInit() { /* every player already online */ }
+
+        [global::HookMethod("OnPlayerConnected")]
+        private void FerriteOnlinePlayersConnected(global::BasePlayer player) { /* adds the player */ }
+
+        [global::HookMethod("OnPlayerDisconnected")]
+        private void FerriteOnlinePlayersDisconnected(global::BasePlayer player, string reason) { /* removes it on the next tick */ }
+    }
+}
+#endif
+```
+
+Carbon makes the plugin's class partial by itself and calls the hooks of one name in alphabetical
+order, so these run before the plugin's own `Init` and `OnPlayerConnected`, as on Oxide: a plugin
+that reads its field there finds the player already in it. On Oxide none of this is compiled,
+and Oxide's own code fills the field.
+
+**Extensions.** Carbon converts Oxide extensions itself when it loads them. The extension script
+avoids what Carbon would then refuse: an override of a protected game member that Carbon makes
+public is made public too, and a default value of a .NET enum moves to an overload (see
+[Converting extensions](#converting-extensions)).
+
+The project is 100% compatible with Oxide and with Carbon, supported alike: every conversion is
+checked on both. `-SkipCarbon` leaves out the check on Carbon, and the download of its SDK, for
+those who only use Oxide.
 
 ## Limitations
 
@@ -873,11 +1106,12 @@ too.
     way to change the navmesh while the server runs.
 - **Linear drives of `ConfigurableJoint`.** Ferrite's `ConfigurableJoint` does not expose
   `xDrive`, `yDrive` and `zDrive`, but its PhysX joint has them. A small component added to the
-  joint, `FerriteLinearDrive`, applies them with the same code Ferrite uses for the angular
+  joint, `FerriteLinearDrive`, applies them with the same PhysX call Ferrite uses for the angular
   drives, so they behave as on Unity.
-  - *Private members:* that code is private to Ferrite (`Joint._px`, `ConfigurableJoint.Drive`).
-    If a Ferrite update renames it, the converted plugin stops compiling and says so; it never
-    fails silently. Converting it again picks up the change once the script supports it.
+  - *Internal field:* the PhysX joint is an internal field of Ferrite (`Joint._px`), read by
+    reflection, so the plugin compiles the same on Oxide and on Carbon. If a Ferrite update
+    renames it, the first drive the plugin sets fails with `MissingFieldException`; it never
+    fails silently. Converting the plugin again picks up the change once the script supports it.
   - *Rebuilt joints:* Ferrite now and then rebuilds the native joint without the linear drives,
     for example when the connected body changes. While a drive pushes, the component notices it
     at the next physics step and applies the drives again.
@@ -885,6 +1119,12 @@ too.
     adds no component. Setting the drive the joint already has changes nothing.
   - *Cost:* one comparison per physics step for each joint with a drive that pushes, and a call
     to the physics engine only when a drive changes or the joint is rebuilt.
+- **Extensions with JSON attributes, on Carbon.** When it loads an Oxide extension, Carbon does
+  not update the named arguments of an enum type in attributes, such as
+  `[JsonProperty(NullValueHandling = ...)]`, which stay on `Oxide.References`. An extension that
+  has them does not load its configuration on Carbon
+  (`Could not load file or assembly 'Oxide.References'`), with or without these scripts: it is
+  how Carbon behaves, to be reported to Carbon.
 - **Features gone from the game.** If the game no longer has a feature, there is nothing to
   convert: for example a plugin that changes workbench experimenting, which the game removed.
 - **Supported systems.** The scripts run on Windows x64 and on x86_64 Linux with glibc. macOS,

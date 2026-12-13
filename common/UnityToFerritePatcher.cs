@@ -83,6 +83,10 @@ namespace RustFerritePort
         public readonly List<string> Relocated = new List<string>();
         public readonly List<string> Retargeted = new List<string>();
         public readonly List<string> AccessGranted = new List<string>();
+        public readonly List<string> OverridesWidened = new List<string>();
+        public readonly List<string> DefaultsSplit = new List<string>();
+        public readonly List<string> DefaultsKept = new List<string>();
+        public readonly List<string> PluginCallsRetargeted = new List<string>();
         public readonly List<string> Dropped = new List<string>();
         public readonly List<string> AttributeFixes = new List<string>();
         public readonly List<string> VersionUpdates = new List<string>();
@@ -445,6 +449,30 @@ namespace RustFerritePort
             // declare that access.
             GrantAccessToNonPublic(module, report);
 
+            // --- 5c. Overrides of members Carbon publicizes -----------------------------------
+            // Carbon makes the members of some assemblies public when the server starts
+            // (Assembly-CSharp among them), so a protected override of one of their protected
+            // members reduces access there, and CoreCLR refuses the whole type ("Derived method
+            // ... cannot reduce access"). An override may widen access: public works on Carbon
+            // and on Oxide alike.
+            WidenCarbonOverrides(module, report);
+
+            // --- 5d. Default values of .NET enums -------------------------------------------
+            // Carbon rewrites every extension with Mono.Cecil when it loads it, with a resolver
+            // that does not look in .NET's own folder. Writing a parameter whose default value
+            // is a .NET enum (StringComparison comparison = ...) needs the enum's definition, and
+            // Carbon stops: "Failed to resolve System.StringComparison". Such a default moves to
+            // an overload without the parameter, which calls the method with the same value: a
+            // plugin that leaves the parameter out calls the overload, on Oxide and on Carbon.
+            SplitRuntimeEnumDefaults(module, report, runtimeDir);
+
+            // --- 5e. Plugin methods that Carbon keeps in RustPlugin ----------------------------
+            // Carbon maps Oxide's Plugin to its own Plugin, which has no AddCovalenceCommand nor
+            // AddUniversalCommand: it keeps them in RustPlugin, where it also maps CSPlugin. A
+            // call made on Plugin fails on Carbon ("Method not found"); made on CSPlugin it finds
+            // the method in RustPlugin on Carbon, and in Plugin, its base class, on Oxide.
+            RetargetCarbonPluginCalls(module, report);
+
             // --- 6. Assembly references -------------------------------------------------------
             foreach (var reference in module.AssemblyReferences.ToList())
             {
@@ -486,6 +514,349 @@ namespace RustFerritePort
                 if (name.EndsWith(".dll") || name.EndsWith(".dll.compressed") || name.Contains("costura"))
                     report.Resources.Add(resource.Name);
             }
+        }
+
+        // The assemblies Carbon for Ferrite publicizes when the server starts (carbon/ferrite/patched
+        // on a server). The same list is CarbonCheck.PublicizedAssemblies in FerritePluginFixer.cs.
+        private static readonly HashSet<string> CarbonPublicized = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Assembly-CSharp", "Facepunch.Console", "Facepunch.Network", "Facepunch.Nexus", "Facepunch.Ping",
+            "Facepunch.Raknet", "Facepunch.Rcon", "Facepunch.SteamNetworking", "Facepunch.Unity", "Fleck",
+            "Rust.Clans.Local", "Rust.Data", "Rust.FileSystem", "Rust.Global", "Rust.Harmony", "Rust.Localization"
+        };
+
+        /// <summary>
+        /// Makes public every non-public override whose original member, the first declaration
+        /// up the chain of base types, is a non-public member of an assembly Carbon publicizes.
+        /// </summary>
+        private static void WidenCarbonOverrides(ModuleDefinition module, PatchReport report)
+        {
+            foreach (var type in module.GetTypes())
+            {
+                foreach (var method in type.Methods)
+                {
+                    if (!method.IsVirtual || method.IsNewSlot || method.IsPublic) continue;
+
+                    MethodDefinition original = method;
+                    try
+                    {
+                        // GetBaseMethod returns the method itself when there is no base to find.
+                        for (var next = original.GetBaseMethod(); next != null && next != original; next = original.GetBaseMethod())
+                        {
+                            original = next;
+                            if (original.Module != module) break;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // A base type that does not resolve: section 5 reports it already.
+                        continue;
+                    }
+
+                    if (original == method || original.Module == module || original.IsPublic) continue;
+                    if (!CarbonPublicized.Contains(original.Module.Assembly.Name.Name)) continue;
+
+                    method.Attributes = (method.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Public;
+                    report.OverridesWidened.Add(type.FullName + "::" + method.Name + " (overrides " + original.DeclaringType.FullName
+                                                + "::" + original.Name + ", " + original.Module.Assembly.Name.Name + ")");
+                }
+            }
+        }
+
+        // The Plugin methods that Carbon has only in RustPlugin, with the same signature (a
+        // params array is an array in the signature): name and parameter types.
+        private static readonly string[][] CarbonRustPluginMethods =
+        {
+            new[] { "AddCovalenceCommand", "System.String[]", "System.String", "System.String" },
+            new[] { "AddCovalenceCommand", "System.String[]", "System.String", "System.String[]" },
+            new[] { "AddUniversalCommand", "System.String[]", "System.String", "System.String[]" }
+        };
+
+        private static bool IsOxideType(TypeReference type, string fullName)
+        {
+            if (type == null || type.FullName != fullName) return false;
+            var scope = RootScope(type) as AssemblyNameReference;
+            return scope != null && scope.Name == "Oxide.Core";
+        }
+
+        // True when the type derives from CSPlugin (or from CSharpPlugin or RustPlugin, which
+        // derive from it on Oxide and which Carbon maps to RustPlugin): Carbon's RustPlugin has
+        // those methods protected, which only such a type may call.
+        private static bool DerivesFromCSPlugin(TypeDefinition type)
+        {
+            var seen = new HashSet<TypeDefinition>();
+            for (var current = type; current != null && seen.Add(current);)
+            {
+                var baseType = current.BaseType;
+                if (baseType == null) return false;
+                var name = baseType.FullName;
+                if (name == "Oxide.Core.Plugins.CSPlugin" || name == "Oxide.Plugins.CSharpPlugin" || name == "Oxide.Plugins.RustPlugin") return true;
+                try { current = baseType.Resolve(); }
+                catch (Exception) { return false; }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Moves the calls of Plugin.AddCovalenceCommand and Plugin.AddUniversalCommand made by
+        /// types that derive from CSPlugin to CSPlugin, where Carbon finds them.
+        /// </summary>
+        private static void RetargetCarbonPluginCalls(ModuleDefinition module, PatchReport report)
+        {
+            TypeReference csPlugin = null;
+            var retargeted = new Dictionary<MethodReference, MethodReference>();
+            var counts = new Dictionary<string, int>();
+
+            foreach (var type in module.GetTypes())
+            {
+                if (!DerivesFromCSPlugin(type)) continue;
+                foreach (var method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    foreach (var instruction in method.Body.Instructions)
+                    {
+                        var target = instruction.Operand as MethodReference;
+                        if (target == null || target is MethodDefinition || target is GenericInstanceMethod) continue;
+                        if (!IsOxideType(target.DeclaringType, "Oxide.Core.Plugins.Plugin")) continue;
+                        if (target.ReturnType.FullName != "System.Void") continue;
+                        var signature = new[] { target.Name }.Concat(target.Parameters.Select(p => p.ParameterType.FullName)).ToArray();
+                        if (!CarbonRustPluginMethods.Any(m => m.SequenceEqual(signature))) continue;
+
+                        MethodReference replacement;
+                        if (!retargeted.TryGetValue(target, out replacement))
+                        {
+                            if (csPlugin == null)
+                            {
+                                csPlugin = module.GetTypeReferences().FirstOrDefault(t => IsOxideType(t, "Oxide.Core.Plugins.CSPlugin"))
+                                           ?? new TypeReference("Oxide.Core.Plugins", "CSPlugin", module, target.DeclaringType.Scope);
+                            }
+                            replacement = new MethodReference(target.Name, target.ReturnType, csPlugin)
+                            {
+                                HasThis = target.HasThis,
+                                ExplicitThis = target.ExplicitThis,
+                                CallingConvention = target.CallingConvention
+                            };
+                            foreach (var parameter in target.Parameters)
+                                replacement.Parameters.Add(new ParameterDefinition(parameter.Name, parameter.Attributes, parameter.ParameterType));
+                            retargeted[target] = replacement;
+                        }
+                        instruction.Operand = replacement;
+
+                        var key = type.FullName + "::" + method.Name + " -> " + target.Name + "(" + string.Join(", ", target.Parameters.Select(p => p.ParameterType.Name)) + ")";
+                        int count;
+                        counts.TryGetValue(key, out count);
+                        counts[key] = count + 1;
+                    }
+                }
+            }
+
+            foreach (var entry in counts)
+                report.PluginCallsRetargeted.Add(entry.Key + (entry.Value > 1 ? " (" + entry.Value + " calls)" : ""));
+        }
+
+        // True when the parameter's default value is of an enum of the .NET runtime, which
+        // Carbon's resolver cannot find. A null default (default(T)) needs no definition.
+        private static bool IsRuntimeEnumDefault(ParameterDefinition parameter, ModuleDefinition module, string runtimeDir)
+        {
+            if (!parameter.HasConstant || parameter.Constant == null) return false;
+            TypeDefinition definition;
+            try { definition = parameter.ParameterType.Resolve(); }
+            catch (Exception) { return false; }
+            return definition != null && definition.IsEnum && definition.Module != module
+                   && !string.IsNullOrEmpty(definition.Module.FileName)
+                   && definition.Module.FileName.StartsWith(runtimeDir, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// For each method with a default value of a .NET enum: the defaults of those parameters
+        /// are removed, and for each number of arguments a call could stop at before them, an
+        /// overload with those arguments only calls the method with the default values of the
+        /// rest. Virtual, generic and 'params' methods are left alone and reported: an overload
+        /// would not follow an override, nor infer type arguments.
+        /// </summary>
+        private static void SplitRuntimeEnumDefaults(ModuleDefinition module, PatchReport report, string runtimeDir)
+        {
+            foreach (var type in module.GetTypes().ToList())
+            {
+                foreach (var method in type.Methods.ToList())
+                {
+                    var parameters = method.Parameters;
+                    var problems = parameters.Where(p => IsRuntimeEnumDefault(p, module, runtimeDir)).ToList();
+                    if (problems.Count == 0) continue;
+
+                    var name = type.FullName + "::" + method.Name;
+                    if (type.IsInterface || method.IsVirtual || method.IsAbstract || method.HasGenericParameters
+                        || type.HasGenericParameters || parameters.Any(p => p.CustomAttributes.Any(a => a.AttributeType.Name == "ParamArrayAttribute")))
+                    {
+                        report.DefaultsKept.Add(name + " (virtual, generic or params: Carbon will not load the extension)");
+                        continue;
+                    }
+
+                    // C# lets a call leave out a suffix of optional parameters: every suffix that
+                    // starts at or before the last parameter losing its default needs an overload.
+                    var firstOptional = parameters.Count;
+                    while (firstOptional > 0 && parameters[firstOptional - 1].IsOptional) firstOptional--;
+                    var lastProblem = problems.Max(p => p.Index);
+                    var tail = parameters.Skip(firstOptional).ToList();
+                    if (tail.Any(p => !CanEmitDefault(p)))
+                    {
+                        report.DefaultsKept.Add(name + " (a default value the script cannot write as code: Carbon will not load the extension)");
+                        continue;
+                    }
+
+                    foreach (var parameter in problems)
+                    {
+                        RemovedDefaults.Add(parameter, parameter.Constant);
+                        // The old default stays on the parameter as [DefaultParameterValue], with
+                        // the enum's number: compilers do not use it on a required parameter, but
+                        // the plugin converter reads it to complete a call that skips the
+                        // parameter by naming a later one. A number needs no type to be decoded,
+                        // by Roslyn or by Carbon, which copies the attribute as it is.
+                        var attribute = new CustomAttribute(DefaultParameterValueConstructor(module));
+                        attribute.ConstructorArguments.Add(new CustomAttributeArgument(module.TypeSystem.Object,
+                            new CustomAttributeArgument(PrimitiveType(module, parameter.Constant), parameter.Constant)));
+                        parameter.CustomAttributes.Add(attribute);
+                        parameter.HasConstant = false;
+                        parameter.HasDefault = false;
+                        parameter.IsOptional = false;
+                    }
+
+                    var added = new List<int>();
+                    for (var count = firstOptional; count <= lastProblem; count++)
+                    {
+                        var prefix = parameters.Take(count).ToList();
+                        var exists = type.Methods.Any(m => m != method && m.Name == method.Name && m.IsStatic == method.IsStatic
+                                                           && m.Parameters.Count == count && !m.HasGenericParameters
+                                                           && m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(prefix.Select(p => p.ParameterType.FullName)));
+                        if (exists) continue;
+
+                        type.Methods.Add(DefaultsOverload(module, method, count));
+                        added.Add(count);
+                    }
+
+                    report.DefaultsSplit.Add(name + "(" + string.Join(", ", problems.Select(p => p.ParameterType.Name + " " + p.Name)) + "): overloads with "
+                                             + string.Join(", ", added) + " argument(s)");
+                }
+            }
+        }
+
+        // DefaultParameterValueAttribute(object), from System.dll: it is defined there in the
+        // libraries of Unity's Mono, and .NET 11's System.dll forwards it (mscorlib and
+        // System.Runtime do not have it). Not imported from the runtime pwsh runs on, which would
+        // cite System.Private.CoreLib.
+        private static MethodReference DefaultParameterValueConstructor(ModuleDefinition module)
+        {
+            var system = module.AssemblyReferences.FirstOrDefault(a => a.Name == "System");
+            if (system == null)
+            {
+                system = new AssemblyNameReference("System", new Version(4, 0, 0, 0))
+                {
+                    PublicKeyToken = new byte[] { 0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89 }
+                };
+                module.AssemblyReferences.Add(system);
+            }
+
+            var type = new TypeReference("System.Runtime.InteropServices", "DefaultParameterValueAttribute", module, system);
+            var constructor = new MethodReference(".ctor", module.TypeSystem.Void, type) { HasThis = true };
+            constructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            return constructor;
+        }
+
+        // The primitive type of an enum's value, as Cecil keeps it in a parameter's Constant.
+        private static TypeReference PrimitiveType(ModuleDefinition module, object value)
+        {
+            if (value is long) return module.TypeSystem.Int64;
+            if (value is ulong) return module.TypeSystem.UInt64;
+            if (value is uint) return module.TypeSystem.UInt32;
+            if (value is short) return module.TypeSystem.Int16;
+            if (value is ushort) return module.TypeSystem.UInt16;
+            if (value is byte) return module.TypeSystem.Byte;
+            if (value is sbyte) return module.TypeSystem.SByte;
+            return module.TypeSystem.Int32;
+        }
+
+        // A default value the overload can push on the stack: a number, a bool, a char, a
+        // string, an enum (its underlying number), or null for a reference type.
+        private static bool CanEmitDefault(ParameterDefinition parameter)
+        {
+            if (!parameter.HasConstant) return false;
+            var value = parameter.Constant;
+            if (value == null) return !parameter.ParameterType.IsValueType || IsPlainValueType(parameter.ParameterType);
+            if (parameter.ParameterType.IsGenericInstance) return false;
+            return value is bool || value is char || value is sbyte || value is byte || value is short || value is ushort
+                   || value is int || value is uint || value is long || value is ulong || value is float || value is double || value is string;
+        }
+
+        // A value type the overload can create with initobj (default(T)): not a generic instance.
+        private static bool IsPlainValueType(TypeReference type)
+        {
+            return type.IsValueType && !type.IsGenericInstance;
+        }
+
+        private static MethodDefinition DefaultsOverload(ModuleDefinition module, MethodDefinition method, int count)
+        {
+            var keep = MethodAttributes.MemberAccessMask | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName;
+            var overload = new MethodDefinition(method.Name, method.Attributes & keep, method.ReturnType);
+            for (var i = 0; i < count; i++)
+            {
+                var original = method.Parameters[i];
+                overload.Parameters.Add(new ParameterDefinition(original.Name, original.Attributes & ~(ParameterAttributes.HasDefault | ParameterAttributes.Optional), original.ParameterType));
+            }
+
+            // An extension method stays one.
+            foreach (var attribute in method.CustomAttributes.Where(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.ExtensionAttribute"))
+                overload.CustomAttributes.Add(new CustomAttribute(attribute.Constructor));
+
+            var il = overload.Body.GetILProcessor();
+            if (!method.IsStatic) il.Emit(OpCodes.Ldarg_0);
+            foreach (var parameter in overload.Parameters) il.Emit(OpCodes.Ldarg, parameter);
+            for (var i = count; i < method.Parameters.Count; i++) EmitDefault(overload.Body, il, method.Parameters[i]);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return overload;
+        }
+
+        // Pushes the parameter's default value: its constant, or for a parameter that lost it
+        // the value SplitRuntimeEnumDefaults saved before removing it.
+        private static void EmitDefault(MethodBody body, ILProcessor il, ParameterDefinition parameter)
+        {
+            var value = parameter.HasConstant ? parameter.Constant : DefaultOf(parameter);
+            if (value == null)
+            {
+                if (parameter.ParameterType.IsValueType)
+                {
+                    var local = new VariableDefinition(parameter.ParameterType);
+                    body.Variables.Add(local);
+                    body.InitLocals = true;
+                    il.Emit(OpCodes.Ldloca, local);
+                    il.Emit(OpCodes.Initobj, parameter.ParameterType);
+                    il.Emit(OpCodes.Ldloc, local);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldnull);
+                }
+                return;
+            }
+
+            if (value is string text) { il.Emit(OpCodes.Ldstr, text); return; }
+            if (value is long l) { il.Emit(OpCodes.Ldc_I8, l); return; }
+            if (value is ulong ul) { il.Emit(OpCodes.Ldc_I8, unchecked((long)ul)); return; }
+            if (value is float f) { il.Emit(OpCodes.Ldc_R4, f); return; }
+            if (value is double d) { il.Emit(OpCodes.Ldc_R8, d); return; }
+            if (value is bool b) { il.Emit(OpCodes.Ldc_I4, b ? 1 : 0); return; }
+            if (value is uint ui) { il.Emit(OpCodes.Ldc_I4, unchecked((int)ui)); return; }
+            il.Emit(OpCodes.Ldc_I4, Convert.ToInt32(value));
+        }
+
+        // The default values removed from the parameters, kept for the overloads.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ParameterDefinition, object> RemovedDefaults =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<ParameterDefinition, object>();
+
+        private static object DefaultOf(ParameterDefinition parameter)
+        {
+            object value;
+            return RemovedDefaults.TryGetValue(parameter, out value) ? value : null;
         }
 
         /// <summary>

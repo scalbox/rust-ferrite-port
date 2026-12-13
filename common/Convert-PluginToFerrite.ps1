@@ -74,6 +74,11 @@
              PluginErrors on Ferrite has HashSet<string> as its value type).
            - protected override of a member that became public on the server (CS0507)  ->  public.
            - ScriptableObject.CreateInstance(nameof(T))  ->  CreateInstance(typeof(T)).
+           - a call to an extension that skips a parameter by naming a later argument, e.g.
+             AddGroups("x", search: ...), when Convert-ExtensionToFerrite.ps1 moved that
+             parameter's default to an overload  ->  the old default added as a named
+             argument (comparison: StringComparison.OrdinalIgnoreCase), read from the
+             [DefaultParameterValue] the extension converter left on the parameter.
            - GetComponent("Name")  ->  lookup by name among GetComponents<Component>().
            - Matrix4x4.LookAt(from, to, up)  ->  Matrix4x4.TRS(from, Quaternion.LookRotation(to - from, up), one).
            - FileStorage.server.Store(data, type, entity)  ->  StoreByCrc(entity, type, data),
@@ -83,15 +88,16 @@
            - joint.xDrive = d;  ->  FerriteLinearDrive.Set(joint, PxD6Drive.X, d);  (also yDrive,
              zDrive), and a read of joint.xDrive  ->  FerriteLinearDrive.Get(joint, PxD6Drive.X).
              Ferrite's ConfigurableJoint does not expose the linear drives, but its PhysX joint
-             has them: FerriteLinearDrive, rebuilt in the plugin (see 3b), applies them through
-             the members Ferrite itself uses for the angular drives. They are private, so a
-             Ferrite update that renames them makes the plugin fail to compile, never silently.
+             has them: FerriteLinearDrive, rebuilt in the plugin (see 3b), applies them with
+             PxJoint.SetDrive, as Ferrite does for the angular drives.
          then compiles again, until nothing is left that it knows how to fix.
 
       3b. Rebuilds the types Ferrite lacks entirely, when an error names them:
            - IMultipartFormSection, MultipartFormDataSection, MultipartFormFileSection and
              FerriteMultipartForm.
-           - DownloadHandlerScript, as a subclass of Ferrite's DownloadHandler.
+           - DownloadHandlerScript, as a subclass of Ferrite's DownloadHandler. Its members stay
+             protected, as on Unity, on Oxide and on Carbon alike, so the plugin's
+             'protected override' needs no change.
            - NavMeshObstacle, as an empty MonoBehaviour with the same fields.
              APPROXIMATION: on Ferrite it does not carve the navmesh; the fields only let the
              plugin compile.
@@ -103,9 +109,11 @@
              already has changes nothing.
            - FerriteLinearDrive, a MonoBehaviour that stands in for ConfigurableJoint.xDrive,
              yDrive and zDrive: it keeps the three drives and applies them to the joint's PhysX
-             joint (Joint._px) with Ferrite's own ConfigurableJoint.Drive. A drive with no
-             spring and no damper pushes nothing, as on Unity, and adds no component; a drive
-             equal to the current one changes nothing. Ferrite rebuilds the native joint now
+             joint with PxJoint.SetDrive. The PhysX joint is the internal field Joint._px, read
+             by reflection: it compiles the same on Oxide and on Carbon, and a Ferrite update
+             that renames it makes the first drive set fail with MissingFieldException, never
+             silently. A drive with no spring and no damper pushes nothing, as on Unity, and
+             adds no component; a drive equal to the current one changes nothing. Ferrite rebuilds the native joint now
              and then without the linear drives, so while a drive pushes the component compares
              the native joint's handle with the last one at every physics step, and applies the
              drives again when it changed.
@@ -124,8 +132,37 @@
           plugin keeps two identical types apart (CS0101). A 'using static' on the line of an
           existing 'using' imports them: next to 'using System.Drawing;' for the System.Drawing
           types, otherwise before the first 'using' of the file.
-      4. Writes the fixed source to -OutputPath and lists the errors that remain: they have no
-         automatic equivalent and must be reviewed by hand.
+      3c. Writes '// Reference: JetBrains.Annotations' in the plugins that use JetBrains'
+          attributes ([UsedImplicitly], [CanBeNull], ...) and lack the line. On Unity they came
+          from UnityEngine.CoreModule; on Ferrite Oxide passes JetBrains.Annotations.dll to
+          every plugin, Carbon only to those that ask for it with that line. It goes on a blank
+          line of the header, so no line moves, or else after the last line of the original.
+      4. Compiles the result again as Carbon for Ferrite does, from the Carbon SDK (see
+         -SdkDir): Ferrite's fixer with Carbon's defines (CARBON, OXIDE_PUBLICIZED, ...),
+         Carbon's own translation of Oxide's names into Carbon's, and Carbon's references, where
+         only the assemblies Carbon publicizes are publicized (Assembly-CSharp, Facepunch.*,
+         Rust.*, Fleck: not Ferrite.*). The code under '#if CARBON' is checked here too. What
+         the script writes is the same for both frameworks: one file loads on Oxide and on
+         Carbon. Skipped with -SkipCarbon.
+         On the lines where Carbon reports them, it rewrites the Oxide APIs that Carbon lacks or
+         has with another signature into code both accept, then checks Oxide again:
+           - an Oxide method passed as a delegate (AddToGroup = permission.AddUserGroup;)  ->
+             a lambda ((a, b) => permission.AddUserGroup(a, b)): on Carbon the method may take
+             one more optional parameter, or return a value, and a method group does not adapt.
+           - Interface.Oxide.PluginLoaded(p)  ->  (p != null && p.IsLoaded).
+           - library.GetFunction("Name")  ->  library.GetType().GetMethod("Name").
+             APPROXIMATION: Oxide looks the name up among the functions registered with
+             [LibraryFunction], which may be named apart from their method.
+           - [OnlinePlayers] on a Hash<BasePlayer, T> field: Oxide's RustPlugin fills it with
+             one T per online player, Carbon has neither the attribute nor that code. The
+             online-players shim rebuilds both, for Carbon only (#if CARBON), and a second
+             declaration of the plugin's class, after the shims, adds three hooks with
+             [HookMethod]: Init fills the field, OnPlayerConnected adds the player,
+             OnPlayerDisconnected removes it on the next tick, as Oxide does. Carbon makes the
+             plugin's class partial by itself, and calls the hooks of one name in alphabetical
+             order: these, named Ferrite..., before the plugin's own.
+      5. Writes the fixed source to -OutputPath and lists the errors that remain, for Oxide and
+         for Carbon: they have no automatic equivalent and must be reviewed by hand.
 
     Every fix stays on the same line, and what is added as whole lines goes after the last line
     of the original: the original's lines keep their numbers, so the line numbers in server
@@ -171,13 +208,20 @@
 
 .PARAMETER SdkDir
     Folder for the server assemblies the scripts download: the new-engine branch of Rust from
-    Steam (DLLs only, through DepotDownloader) and the Ferrite build of Oxide from
-    downloads.oxidemod.com. Default: porting/sdk in the project folder. Ignored with -FerriteRoot.
+    Steam (DLLs only, through DepotDownloader), the Ferrite build of Oxide from
+    downloads.oxidemod.com (oxide-ferrite-<platform>) and the Ferrite build of Carbon from its
+    GitHub release, on its own copy of the Rust DLLs (carbon-ferrite-<platform>). Default:
+    porting/sdk in the project folder. With -FerriteRoot only the Carbon SDK comes from here.
 
 .PARAMETER UpdateSdk
     Brings the SDK in -SdkDir up to date before converting: Steam sends only the files that
-    changed, and the Oxide package is downloaded again. Without it, an SDK already present is
-    used as it is.
+    changed, and the Oxide and Carbon packages are downloaded again. Without it, an SDK already
+    present is used as it is.
+
+.PARAMETER SkipCarbon
+    Does not check the result against Carbon, and does not download the Carbon SDK: for those
+    who only use Oxide. Without it, a Carbon SDK that cannot be downloaded or loaded is reported
+    and the check is skipped.
 
 .PARAMETER RuntimeDir
     Folder of the .NET 11 runtime to compile the base class library against. Default: the most
@@ -280,6 +324,8 @@ param(
     [string]$SdkDir,
 
     [switch]$UpdateSdk,
+
+    [switch]$SkipCarbon,
 
     [ValidateSet('Linux', 'Windows')]
     [string]$ServerPlatform = 'Linux',
@@ -520,6 +566,19 @@ if (-not $FerriteRoot) {
         -Platform $ServerPlatform.ToLowerInvariant() -Update:$UpdateSdk
 }
 
+# The Carbon SDK always comes from porting/sdk. Without it the check against Carbon is skipped,
+# and the conversion goes on: what it writes does not depend on it.
+$carbonRoot = $null
+if (-not $SkipCarbon) {
+    try {
+        $carbonRoot = Resolve-CarbonServerSdk -SdkDir ([System.IO.Path]::GetFullPath($SdkDir)) -ToolsDir $ToolsDir `
+            -Platform $ServerPlatform.ToLowerInvariant() -Update:$UpdateSdk
+    }
+    catch {
+        Write-Host "The Carbon SDK is not available ($($_.Exception.Message)): the result is checked on Oxide only." -ForegroundColor Yellow
+    }
+}
+
 $ferriteBin = Join-Path $FerriteRoot 'bin'
 foreach ($required in 'Ferrite.Engine.dll', 'Ferrite.Mods.Fix.dll', 'Microsoft.CodeAnalysis.CSharp.dll') {
     if (-not (Test-Path (Join-Path $ferriteBin $required))) {
@@ -636,7 +695,7 @@ $engineSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FerriteP
 $shims = @(Get-Content -Raw ([System.IO.Path]::Combine($PSScriptRoot, 'shims', 'shims.json')) | ConvertFrom-Json)
 
 $roslynReferences = @(
-    'Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll', 'Ferrite.Mods.Fix.dll'
+    'Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll', 'Ferrite.Mods.Fix.dll', 'Mono.Cecil.dll'
 ) | ForEach-Object { Join-Path (Resolve-Path $ferriteBin).Path $_ }
 $roslynReferences += Join-Path (Resolve-Path $ferriteOxide).Path 'Oxide.Publicize.dll'
 
@@ -666,7 +725,14 @@ $engineDll = Join-Path $engineFolder ("FerritePluginFixer-{0}-{1}.dll" -f $PID, 
 Add-Type -TypeDefinition $engineSource -ReferencedAssemblies $engineReferences -OutputAssembly $engineDll `
         -OutputType Library -IgnoreWarnings -WarningAction SilentlyContinue
 
-$modFixHost = Initialize-FerriteModFix -FerriteBin $ferriteBin -ProbeFolders $ferriteOxide
+# Carbon's folders come after Oxide's: the check loads Carbon.Oxide.dll, Carbon's own translator
+# of Oxide names, and what it needs (Carbon.Common, ...).
+$probeFolders = @($ferriteOxide)
+if ($carbonRoot) {
+    $carbonManaged = [System.IO.Path]::Combine($carbonRoot, 'carbon', 'managed')
+    $probeFolders += @($carbonManaged, (Join-Path $carbonManaged 'lib'), (Join-Path $carbonManaged 'packages'))
+}
+$modFixHost = Initialize-FerriteModFix -FerriteBin $ferriteBin -ProbeFolders $probeFolders
 $exitCode = 0
 
 try {
@@ -696,6 +762,27 @@ try {
     foreach ($item in $fixer.Publicized) { Write-Host "Publicized: $item" }
     if ($fixer.Skipped.Count -gt 0) {
         Write-Host "Excluded because already inside Oxide.References: $($fixer.Skipped -join ', ')"
+    }
+
+    # The same extensions the Oxide compilation gets: on Carbon they sit in carbon/extensions.
+    if ($carbonRoot) {
+        $carbonExtensions = @(@($overrideExtensions + $oxideFolderReferences + $extensionReferences) |
+                Where-Object { [System.IO.Path]::GetFileName($_) -like 'Oxide.Ext.*.dll' })
+        $runtimeFiles = @(Get-ChildItem $RuntimeDir -Filter '*.dll' | ForEach-Object FullName)
+        try {
+            $carbonType = $engine.GetType('RustFerritePort.CarbonCheck', $true)
+            # Every argument is cast: Activator does not unwrap the PSObject that Join-Path and
+            # the comparison would pass, and would not find the constructor.
+            $fixer.Carbon = [Activator]::CreateInstance($carbonType, [object[]]@(
+                    [string[]]$runtimeFiles, [string](Join-Path $carbonRoot 'bin'), [string]$carbonManaged,
+                    [string[]]$carbonExtensions, [bool]($ServerPlatform -eq 'Windows')))
+            Write-Host "Carbon:    $carbonRoot (Carbon $($fixer.Carbon.CarbonVersion))"
+            foreach ($note in $fixer.Carbon.Notes) { Write-Host "Carbon: $note" -ForegroundColor Yellow }
+        }
+        catch {
+            $reason = $_.Exception
+            while ($reason.InnerException) { $reason = $reason.InnerException }
+            Write-Host "The Carbon SDK could not be loaded ($($reason.Message)): the result is checked on Oxide only." -ForegroundColor Yellow        }
     }
     Write-Host ''
 
@@ -825,17 +912,42 @@ try {
             }
             $exitCode = 1
         }
-        else {
-            Write-Host '    Compiles on Ferrite.' -ForegroundColor Green
+
+        # Carbon's errors that Oxide does not have too: those are already listed above. A line
+        # 0 is one Carbon's translator added, with no line of its own in the file.
+        $oxideKeys = @($result.Errors | ForEach-Object { "$($_.Line)|$($_.Id)|$($_.Message)" })
+        $carbonOnly = @($result.CarbonErrors | Where-Object { $oxideKeys -notcontains "$($_.Line)|$($_.Id)|$($_.Message)" })
+        if ($carbonOnly.Count -gt 0) {
+            Write-Host "    Errors on Carbon only ($($carbonOnly.Count)):" -ForegroundColor Red
+            foreach ($errorItem in $carbonOnly) {
+                Write-Host ("    {0,6}:{1,-4} {2} {3}" -f $errorItem.Line, $errorItem.Column, $errorItem.Id, $errorItem.Message) -ForegroundColor Red
+            }
+            $exitCode = 1
+        }
+
+        $works = @()
+        $fails = @()
+        if ($result.Errors.Count -eq 0) { $works += 'Oxide' } else { $fails += 'Oxide' }
+        if ($result.CarbonChecked) {
+            if ($result.CarbonErrors.Count -eq 0) { $works += 'Carbon' } else { $fails += 'Carbon' }
+        }
+        if ($fails.Count -eq 0) {
+            Write-Host "    Compiles on Ferrite ($($works -join ', '))." -ForegroundColor Green
+        }
+        elseif ($works.Count -gt 0) {
+            Write-Host "    Compiles on Ferrite with $($works -join ', '), not with $($fails -join ', ')." -ForegroundColor Yellow
         }
         Write-Host ''
 
+        $carbonColumn = '-'
+        if ($result.CarbonChecked) { $carbonColumn = $result.CarbonErrors.Count }
         $summary += [pscustomobject]@{
-            Plugin      = $fileName
-            Fixes       = $result.Fixes.Count
-            ModFix      = ($result.ModFixApplied -join ', ')
-            Approximate = @($result.Fixes | Where-Object Approximate).Count
-            Errors      = $result.Errors.Count
+            Plugin          = $fileName
+            Fixes           = $result.Fixes.Count
+            ModFix          = ($result.ModFixApplied -join ', ')
+            Approximate     = @($result.Fixes | Where-Object Approximate).Count
+            Errors          = $result.Errors.Count
+            'Carbon errors' = $carbonColumn
         }
     }
     $workEnd = Get-FerriteClock

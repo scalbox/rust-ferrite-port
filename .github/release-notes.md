@@ -1,12 +1,20 @@
 Ports Oxide and Carbon plugins (`.cs`) and extensions (`Oxide.Ext.*.dll`) built for Unity-based
 Rust to Ferrite, the .NET 11 engine of the Rust dedicated server.
 
+Related projects, 100% compatible with Oxide and with Carbon for Ferrite:
+
+- [Rust All-in-One Pterodactyl Egg](https://github.com/scalbox/rust-all-in-one-ferrite-pterodactyl-egg):
+  a Pterodactyl egg for classic Rust and Ferrite, with Vanilla, Oxide and Carbon, that installs
+  and updates the server, the framework and the extensions by itself.
+- [Oxide.Ext.FerritePort](https://github.com/scalbox/Oxide.Ext.FerritePort): applies the fixes of
+  these scripts right on the server, to the original files, while it loads them.
+
 ## What is in the zip
 
 One zip for Windows and Linux:
 
 - `Convert-PluginToFerrite.ps1` and `.sh`: fix plugin sources for Ferrite, compile them against
-  Ferrite and Oxide the way the server does, and keep the original line numbers.
+  Ferrite, Oxide and Carbon the way the server does, and keep the original line numbers.
 - `Convert-ExtensionToFerrite.ps1` and `.sh`: retarget compiled extensions to Ferrite's types,
   check every reference and test-load them on .NET 11.
 - `common/`, `win/`, `linux/`: what the launchers run. Keep the folders next to them.
@@ -49,17 +57,16 @@ On Linux, the same with the `.sh` launchers:
 The converted files are written to `porting/ferrite-dll` and `porting/ferrite-plugins`.
 
 The first run downloads what is missing into the `porting` folder: portable PowerShell 7 on
-.NET 11, the .NET 11 runtime, DepotDownloader and the server DLLs (Rust from Steam, Oxide for
-Ferrite). Nothing is installed system-wide, except on Linux the system libraries PowerShell and
-.NET need, when some are missing: the `.sh` launchers install them with the distribution's
-package manager.
+.NET 11, the .NET 11 runtime, DepotDownloader and the server DLLs (Rust from Steam, Oxide and
+Carbon for Ferrite). Nothing is installed system-wide, except on Linux the system libraries
+PowerShell and .NET need, when some are missing: the `.sh` launchers install them with the
+distribution's package manager.
 
 **Requirements:** Windows 10 or 11 x64, or x86_64 Linux with glibc (Debian, Ubuntu, Fedora,
-RHEL, Rocky, Alma, openSUSE, Arch); an internet connection on first use; about 500 MB of free
+RHEL, Rocky, Alma, openSUSE, Arch); an internet connection on first use; about 600 MB of free
 disk space. On Linux, root or `sudo` the first time, if system libraries are missing.
 
-**Status:** working on Oxide for Ferrite. On Carbon for Ferrite, testing and development are
-being finished.
+**Status:** 100% compatible with Oxide and with Carbon for Ferrite.
 
 ## Support and contributing
 
