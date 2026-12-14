@@ -61,6 +61,7 @@ Ports Oxide and Carbon plugins (`.cs`) and extensions (`.dll`) written for Unity
 - [Releases](#releases)
 - [Support and contributing](#support-and-contributing)
 - [Third-party code](#third-party-code)
+- [License](#license)
 - [Credits](#credits)
 
 ## What it does
@@ -1160,6 +1161,10 @@ Converted plugins and extensions are modified copies of someone else's product:
 - use them on your own server only;
 - do not redistribute them;
 - convert them again whenever the original is updated.
+
+## License
+
+[MIT](LICENSE).
 
 ## Credits
 

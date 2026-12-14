@@ -61,6 +61,7 @@ estensioni (`.dll`) di Oxide e Carbon scritti per Rust basato su Unity.
 - [Release](#release)
 - [Supporto e contributi](#supporto-e-contributi)
 - [Codice di terzi](#codice-di-terzi)
+- [Licenza](#licenza)
 - [Crediti](#crediti)
 
 ## Cosa fa
@@ -1189,6 +1190,10 @@ I plugin e le estensioni convertiti sono copie modificate del prodotto di qualcu
 - usali solo sul tuo server;
 - non ridistribuirli;
 - riconvertili ogni volta che l'originale viene aggiornato.
+
+## Licenza
+
+[MIT](LICENSE).
 
 ## Crediti
 
