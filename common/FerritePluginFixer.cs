@@ -12,6 +12,53 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace RustFerritePort
 {
+    // Oxide's publicizer (Oxide.Publicize), the one Oxide runs on the server, called through
+    // reflection: an assembly that cites Oxide.Publicize is converted by Carbon as an Oxide
+    // extension when it loads it, and Oxide.Ext.FerritePort compiles this engine into its
+    // Carbon build too. Oxide.Publicize is found where the engine's context finds assemblies:
+    // the Oxide folder the scripts probe, Oxide's own on an Oxide server. Assembly, when set,
+    // is used instead: on a Carbon server Oxide.Ext.FerritePort loads the publicizer into a
+    // context of its own, where nothing else sees Oxide.References.
+    public static class OxidePublicizer
+    {
+        private static MethodInfo _run;
+        private static PropertyInfo _searchDirectories;
+        private static Type _options;
+
+        public static Assembly Assembly { get; set; }
+
+        public static byte[] Run(byte[] image, string[] searchDirectories, out bool patched)
+        {
+            if (_run == null)
+            {
+                var publicizer = Assembly != null
+                    ? Assembly.GetType("Oxide.Publicize.Publicizer", true)
+                    : Type.GetType("Oxide.Publicize.Publicizer, Oxide.Publicize", true);
+                _options = Assembly != null
+                    ? Assembly.GetType("Oxide.Publicize.PublicizeOptions", true)
+                    : Type.GetType("Oxide.Publicize.PublicizeOptions, Oxide.Publicize", true);
+                _searchDirectories = _options.GetProperty("SearchDirectories");
+                _run = publicizer.GetMethod("Run", BindingFlags.Public | BindingFlags.Static);
+            }
+
+            var options = Activator.CreateInstance(_options);
+            _searchDirectories.SetValue(options, searchDirectories);
+            var arguments = new object[] { image, options, false };
+            try
+            {
+                var result = (byte[])_run.Invoke(null, arguments);
+                patched = (bool)arguments[2];
+                return result;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                // The publicizer's own exception, with its stack, as a direct call would throw it.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+    }
+
     public sealed class PluginFix
     {
         public string Rule { get; set; }
@@ -174,8 +221,7 @@ namespace RustFerritePort
                 {
                     // The same publicizer Oxide runs on the server, with the same exclusion
                     // rules: the plugin compiles here only if it compiles there.
-                    var options = new Oxide.Publicize.PublicizeOptions { SearchDirectories = searchDirectories };
-                    var image = Oxide.Publicize.Publicizer.Run(System.IO.File.ReadAllBytes(path), options, out var patched);
+                    var image = OxidePublicizer.Run(System.IO.File.ReadAllBytes(path), searchDirectories, out var patched);
                     _references.Add(MetadataReference.CreateFromImage(image, filePath: path));
                     _originalReferences.Add(MetadataReference.CreateFromFile(path));
                     _publicizedAssemblies.Add(name);
@@ -1900,11 +1946,16 @@ namespace RustFerritePort
             CarbonVersion = AssemblyName.GetAssemblyName(carbon).Version.ToString();
 
             // The translator and the type map are Carbon's own, from its Oxide package, loaded
-            // into the same context as this engine (it resolves Roslyn from Ferrite's bin).
+            // into the same context as this engine (it resolves Roslyn from Ferrite's bin). On a
+            // Carbon server, where Oxide.Ext.FerritePort runs this check, Carbon has loaded the
+            // package already, from its bytes: that copy is used, since loading the file again
+            // into the same context fails.
             var oxidePackagePath = System.IO.Path.Combine(packages, "Carbon.Oxide.dll");
             var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(CarbonCheck).Assembly)
                           ?? System.Runtime.Loader.AssemblyLoadContext.Default;
-            var oxidePackage = context.LoadFromAssemblyPath(oxidePackagePath);
+            var oxidePackage = context.Assemblies.FirstOrDefault(a =>
+                                   string.Equals(a.GetName().Name, "Carbon.Oxide", StringComparison.OrdinalIgnoreCase))
+                               ?? context.LoadFromAssemblyPath(oxidePackagePath);
             _translate = oxidePackage.GetType("Oxide.Compatibility.OxideSourceTranslator", true)
                 .GetMethod("Transform", BindingFlags.Public | BindingFlags.Static);
             _mapType = oxidePackage.GetType("Oxide.Compatibility.OxideTypeMap", true)
@@ -1926,9 +1977,8 @@ namespace RustFerritePort
                     continue;
                 }
 
-                var options = new Oxide.Publicize.PublicizeOptions { SearchDirectories = new[] { serverBin } };
                 bool patched;
-                var image = Oxide.Publicize.Publicizer.Run(System.IO.File.ReadAllBytes(pair.Value), options, out patched);
+                var image = OxidePublicizer.Run(System.IO.File.ReadAllBytes(pair.Value), new[] { serverBin }, out patched);
                 if (string.Equals(pair.Key, "Assembly-CSharp", StringComparison.OrdinalIgnoreCase))
                     image = AddCovalencePlayer(image, oxidePackagePath);
                 _references[pair.Key] = MetadataReference.CreateFromImage(image, filePath: pair.Value);
