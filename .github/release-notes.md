@@ -6,8 +6,10 @@ Related projects, 100% compatible with Oxide and with Carbon for Ferrite:
 - [Rust All-in-One Pterodactyl Egg](https://github.com/scalbox/rust-all-in-one-ferrite-pterodactyl-egg):
   a Pterodactyl egg for classic Rust and Ferrite, with Vanilla, Oxide and Carbon, that installs
   and updates the server, the framework and the extensions by itself.
-- [Oxide.Ext.FerritePort](https://github.com/scalbox/Oxide.Ext.FerritePort): applies the fixes of
-  these scripts right on the server, to the original files, while it loads them.
+- [Oxide.Ext.FerritePort](https://github.com/scalbox/Oxide.Ext.FerritePort): two DLLs,
+  `Oxide.Ext.FerritePort.dll` for Oxide and `Carbon.Ext.FerritePort.dll` for Carbon, that apply
+  the fixes of these scripts right on the server, to the original files, while the server loads
+  them.
 
 ## What is in the zip
 
@@ -55,22 +57,43 @@ On Linux, the same with the `.sh` launchers:
 ./Convert-PluginToFerrite.sh -Path /home/rust/plugins -ExtensionDir porting/ferrite-dll
 ```
 
+On Windows without PowerShell 7, start the scripts with
+`powershell -NoProfile -ExecutionPolicy Bypass -File` instead of `pwsh -NoProfile -File`: they
+download it and relaunch themselves. On Linux the `.sh` launchers download it themselves.
+
 The converted files are written to `porting/ferrite-dll` and `porting/ferrite-plugins`.
 
 The first run downloads what is missing into the `porting` folder: portable PowerShell 7 on
-.NET 11, the .NET 11 runtime, DepotDownloader and the server DLLs (Rust from Steam, Oxide and
-Carbon for Ferrite). Nothing is installed system-wide, except on Linux the system libraries
-PowerShell and .NET need, when some are missing: the `.sh` launchers install them with the
-distribution's package manager.
+.NET 11, the .NET 11 runtime, DepotDownloader and the server DLLs (Rust from Steam, for Ferrite
+and for Unity; Oxide for Ferrite and for Unity; Carbon for Ferrite). Nothing is installed
+system-wide, except on Linux the system libraries PowerShell and .NET need, when some are
+missing: the `.sh` launchers install them with the distribution's package manager.
 
-**Requirements:** Windows 10 or 11 x64, or x86_64 Linux with glibc (Debian, Ubuntu, Fedora,
-RHEL, Rocky, Alma, openSUSE, Arch); an internet connection on first use; about 600 MB of free
-disk space. On Linux, root or `sudo` the first time, if system libraries are missing.
+**Requirements:** Windows 10 or 11 x64, or x86_64 Linux with glibc and bash (Debian, Ubuntu,
+Fedora, RHEL, Rocky, Alma, openSUSE, Arch); an internet connection on first use; about 600 MB of
+free disk space. On Linux, root or `sudo` the first time, if system libraries are missing.
 
 **Status:** 100% compatible with Oxide and with Carbon for Ferrite.
 
 ## Support and contributing
 
-- **Problems or questions:** open an [issue](https://github.com/scalbox/rust-ferrite-port/issues).
-- **Private contact:** message **Scalbox** on Discord: <https://scalbox.com/discord>.
-- **Contributing:** volunteers for testing and development are welcome, get in touch.
+**A plugin or an extension does not work or does not compile:**
+
+1. Open an [issue](https://github.com/scalbox/rust-ferrite-port/issues).
+2. Attach the command you ran, the output of the script, the server's error and the version of
+   the scripts (see the README).
+3. Instead of the plugin or extension, give its name, its version and its download link.
+
+**Never upload the plugin or extension in an issue, nor its converted files**, above all if it is a
+paid one: an issue is public. If the original is needed, we ask you for it privately, from the
+issue or on Discord, wherever you wrote to us.
+
+> **The file is used for the tests only, and then deleted.**
+
+---
+
+> **Questions?** Open an [issue](https://github.com/scalbox/rust-ferrite-port/issues), or message
+> **Scalbox** privately on Discord: <https://scalbox.com/discord>.
+
+> **Volunteers wanted** for testing and development: if you run a Ferrite server with Oxide or
+> Carbon, or you code in C# or PowerShell, get in touch through an issue or on Discord.
