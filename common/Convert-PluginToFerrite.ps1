@@ -153,6 +153,14 @@
            - library.GetFunction("Name")  ->  library.GetType().GetMethod("Name").
              APPROXIMATION: Oxide looks the name up among the functions registered with
              [LibraryFunction], which may be named apart from their method.
+           - player.userID.Get()  ->  (ulong)player.userID, and EncryptedValue<T>  ->  T: Ferrite
+             no longer has EncryptedValue, Oxide adds a Get() to ulong and brings
+             EncryptedValue<T> back, Carbon does not. Other Get() calls Oxide keeps that return
+             their own receiver (serverEntities.entityList.Get()) are dropped; a method taking
+             EncryptedValue<T> next to the same method for T is commented out line by line.
+           - x.IsSteamId()  ->  FerriteSteamId.IsSteamId(x), the same check, rebuilt by the
+             steam-id shim: Carbon's assemblies, built for the previous game build, still
+             declare an IsSteamId for EncryptedValue<ulong>, and every call fails (CS7069).
            - [OnlinePlayers] on a Hash<BasePlayer, T> field: Oxide's RustPlugin fills it with
              one T per online player, Carbon has neither the attribute nor that code. The
              online-players shim rebuilds both, for Carbon only (#if CARBON), and a second

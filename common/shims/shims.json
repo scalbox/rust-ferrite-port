@@ -57,6 +57,15 @@
     "Approximate": false
   },
   {
+    "Key": "steam-id",
+    "File": "steam-id.cs",
+    "Note": "Inserted when the Carbon check reports IsSteamId() failing on EncryptedValue<ulong>, which Carbon's own assemblies still cite; the calls on those lines go to FerriteSteamId.",
+    "Triggers": [
+      "FerriteSteamId"
+    ],
+    "Approximate": false
+  },
+  {
     "Key": "system-drawing",
     "File": "system-drawing.cs",
     "Note": "Color, Rectangle, Point and Size stay the real ones: they live in System.Drawing.Primitives, which the runtime has.",

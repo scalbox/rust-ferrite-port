@@ -81,6 +81,7 @@ namespace RustFerritePort
         public readonly List<string> Neutralized = new List<string>();
         public readonly List<string> Stubbed = new List<string>();
         public readonly List<string> Relocated = new List<string>();
+        public readonly List<string> Simplified = new List<string>();
         public readonly List<string> Retargeted = new List<string>();
         public readonly List<string> AccessGranted = new List<string>();
         public readonly List<string> OverridesWidened = new List<string>();
@@ -338,12 +339,19 @@ namespace RustFerritePort
             // looks only at Unity types.
             RetargetRuntimeTypes(module, report, runtimeDir);
 
+            // --- 3c. Values Rust for Ferrite no longer encrypts --------------------------------
+            // Rust for Ferrite dropped EncryptedValue<T>: BasePlayer.userID, an
+            // EncryptedValue<ulong> on Unity, is a plain ulong now. What the extension declares
+            // or reads as EncryptedValue<T> becomes T, and the operators and Get() that turned
+            // one into the other go away. Only when the server lacks EncryptedValue.
+            var handledNames = new HashSet<string>(StringComparer.Ordinal);
+            var droppedTypes = new HashSet<string>(StringComparer.Ordinal);
+            DecryptValues(module, report, handledNames, droppedTypes);
+
             // --- 4. Method bodies: check and no-op --------------------------------------------
             var resolved = new Dictionary<string, bool>(StringComparer.Ordinal);
             var stubbedNames = new HashSet<string>(StringComparer.Ordinal);
             var reportedNames = new HashSet<string>(StringComparer.Ordinal);
-            var handledNames = new HashSet<string>(StringComparer.Ordinal);
-            var droppedTypes = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var type in module.GetTypes())
             {
@@ -376,6 +384,22 @@ namespace RustFerritePort
                                 instruction.Operand = module.ImportReference(relocated);
                                 handledNames.Add(member.FullName);
                                 report.Relocated.Add(member.FullName + "  ->  " + relocated.FullName);
+                                continue;
+                            }
+                            // A property Rust for Ferrite turned into a field (BasePlayer.eyes,
+                            // BaseNetworkable.prefabID): the accessor call reads or writes the field.
+                            var field = AccessorField(instruction, called);
+                            if (field != null)
+                            {
+                                var reading = called.Name.StartsWith("get_", StringComparison.Ordinal);
+                                instruction.OpCode = field.IsStatic
+                                    ? (reading ? OpCodes.Ldsfld : OpCodes.Stsfld)
+                                    : (reading ? OpCodes.Ldfld : OpCodes.Stfld);
+                                instruction.Operand = module.ImportReference(field);
+                                if (handledNames.Add(member.FullName))
+                                {
+                                    report.Simplified.Add(member.FullName + "  ->  field " + field.DeclaringType.FullName + "::" + field.Name);
+                                }
                                 continue;
                             }
                             if (DropMissingConverter(instruction, called, unityMetadata))
@@ -897,6 +921,201 @@ namespace RustFerritePort
                 if (match != null) return match;
             }
             return null;
+        }
+
+        /// <summary>
+        /// The field that took the place of a missing property accessor: for get_X with no
+        /// parameters or set_X(value), a field X of the same type and the same kind (static or
+        /// instance) on the declaring type or one of its base types. Null if there is none, or
+        /// if the call carries a constrained. prefix, which only a method call accepts.
+        /// </summary>
+        private static FieldDefinition AccessorField(Instruction instruction, MethodReference method)
+        {
+            if (instruction.OpCode.Code != Code.Call && instruction.OpCode.Code != Code.Callvirt) return null;
+            if (instruction.Previous != null && instruction.Previous.OpCode.Code == Code.Constrained) return null;
+            if (method.HasGenericParameters || method.DeclaringType is GenericInstanceType) return null;
+
+            TypeReference valueType;
+            if (method.Name.StartsWith("get_", StringComparison.Ordinal) && method.Parameters.Count == 0
+                && method.ReturnType.MetadataType != MetadataType.Void)
+            {
+                valueType = method.ReturnType;
+            }
+            else if (method.Name.StartsWith("set_", StringComparison.Ordinal) && method.Parameters.Count == 1
+                     && method.ReturnType.MetadataType == MetadataType.Void)
+            {
+                valueType = method.Parameters[0].ParameterType;
+            }
+            else
+            {
+                return null;
+            }
+
+            var name = method.Name.Substring(4);
+            TypeDefinition type = null;
+            try { type = method.DeclaringType.Resolve(); }
+            catch (Exception) { }
+
+            while (type != null)
+            {
+                var field = type.Fields.FirstOrDefault(f => f.Name == name);
+                if (field != null)
+                {
+                    if (field.IsStatic == method.HasThis || field.FieldType.FullName != valueType.FullName) return null;
+                    return field;
+                }
+                // A property of the same name still there means the accessor is missing for another reason.
+                if (type.Properties.Any(p => p.Name == name)) return null;
+                try { type = type.BaseType == null ? null : type.BaseType.Resolve(); }
+                catch (Exception) { type = null; }
+            }
+            return null;
+        }
+
+        /// <summary>True for Rust's EncryptedValue&lt;T&gt; (Assembly-CSharp, global namespace).</summary>
+        private static bool IsEncryptedValue(TypeReference type)
+        {
+            if (type == null || type.DeclaringType != null || type.Namespace.Length != 0 || type.Name != "EncryptedValue`1") return false;
+            var scope = type.Scope;
+            return scope != null && scope.Name == "Assembly-CSharp";
+        }
+
+        /// <summary>T for EncryptedValue&lt;T&gt;, also inside a reference or an array; the type itself otherwise.</summary>
+        private static TypeReference Decrypted(TypeReference type)
+        {
+            var generic = type as GenericInstanceType;
+            if (generic != null && IsEncryptedValue(generic.ElementType) && generic.GenericArguments.Count == 1)
+            {
+                return generic.GenericArguments[0];
+            }
+            var byReference = type as ByReferenceType;
+            if (byReference != null)
+            {
+                var element = Decrypted(byReference.ElementType);
+                return element == byReference.ElementType ? type : new ByReferenceType(element);
+            }
+            var array = type as ArrayType;
+            if (array != null && array.IsVector)
+            {
+                var element = Decrypted(array.ElementType);
+                return element == array.ElementType ? type : new ArrayType(element);
+            }
+            return type;
+        }
+
+        /// <summary>
+        /// Rust for Ferrite has no EncryptedValue&lt;T&gt;: the values it wrapped are plain T.
+        /// When the server lacks it, every EncryptedValue&lt;T&gt; the module declares (fields,
+        /// parameters, results, locals, type operands) becomes T; a field of the game read as
+        /// EncryptedValue&lt;T&gt; becomes the T field the server has; the conversion operators
+        /// between the two become nop, and Get(), called on the address of the value, becomes
+        /// ldobj T, which reads the value at that address.
+        /// </summary>
+        private static void DecryptValues(ModuleDefinition module, PatchReport report,
+            HashSet<string> handledNames, HashSet<string> droppedTypes)
+        {
+            var encrypted = module.GetTypeReferences().FirstOrDefault(IsEncryptedValue);
+            if (encrypted == null) return;
+            TypeDefinition definition = null;
+            try { definition = encrypted.Resolve(); }
+            catch (Exception) { }
+            if (definition != null) return;
+
+            droppedTypes.Add(encrypted.FullName);
+            var declared = 0;
+            foreach (var type in module.GetTypes())
+            {
+                foreach (var field in type.Fields)
+                {
+                    var plain = Decrypted(field.FieldType);
+                    if (plain != field.FieldType) { field.FieldType = plain; declared++; }
+                }
+                foreach (var method in type.Methods)
+                {
+                    var plain = Decrypted(method.ReturnType);
+                    if (plain != method.ReturnType) { method.ReturnType = plain; declared++; }
+                    foreach (var parameter in method.Parameters)
+                    {
+                        plain = Decrypted(parameter.ParameterType);
+                        if (plain != parameter.ParameterType) { parameter.ParameterType = plain; declared++; }
+                    }
+                    if (!method.HasBody) continue;
+
+                    foreach (var variable in method.Body.Variables)
+                    {
+                        plain = Decrypted(variable.VariableType);
+                        if (plain != variable.VariableType) { variable.VariableType = plain; declared++; }
+                    }
+
+                    foreach (var instruction in method.Body.Instructions)
+                    {
+                        var typeOperand = instruction.Operand as TypeReference;
+                        if (typeOperand != null)
+                        {
+                            plain = Decrypted(typeOperand);
+                            if (plain != typeOperand) { instruction.Operand = plain; declared++; }
+                            continue;
+                        }
+
+                        var fieldOperand = instruction.Operand as FieldReference;
+                        if (fieldOperand != null && !(fieldOperand is FieldDefinition))
+                        {
+                            plain = Decrypted(fieldOperand.FieldType);
+                            if (plain == fieldOperand.FieldType) continue;
+                            FieldDefinition target = null;
+                            try { target = fieldOperand.Resolve(); }
+                            catch (Exception) { }
+                            if (target != null) continue;
+
+                            var before = fieldOperand.FullName;
+                            var original = fieldOperand.FieldType;
+                            fieldOperand.FieldType = plain;
+                            try { target = fieldOperand.Resolve(); }
+                            catch (Exception) { target = null; }
+                            if (target == null)
+                            {
+                                fieldOperand.FieldType = original;
+                                continue;
+                            }
+                            if (handledNames.Add(before))
+                            {
+                                report.Simplified.Add(before + "  ->  " + fieldOperand.FullName);
+                            }
+                            continue;
+                        }
+
+                        var called = instruction.Operand as MethodReference;
+                        if (called == null || called is MethodDefinition) continue;
+                        var owner = called.DeclaringType as GenericInstanceType;
+                        if (owner == null || !IsEncryptedValue(owner.ElementType) || owner.GenericArguments.Count != 1) continue;
+
+                        if (!called.HasThis && (called.Name == "op_Implicit" || called.Name == "op_Explicit") && called.Parameters.Count == 1)
+                        {
+                            // The value on the stack is already the plain T the operator would give.
+                            instruction.OpCode = OpCodes.Nop;
+                            instruction.Operand = null;
+                        }
+                        else if (called.HasThis && called.Name == "Get" && called.Parameters.Count == 0)
+                        {
+                            // Get() was called on the address of the value: ldobj reads it.
+                            instruction.OpCode = OpCodes.Ldobj;
+                            instruction.Operand = owner.GenericArguments[0];
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                        if (handledNames.Add(called.FullName))
+                        {
+                            report.Simplified.Add(called.FullName + "  ->  " + (instruction.OpCode.Code == Code.Nop ? "nothing, the value is plain" : "ldobj"));
+                        }
+                    }
+                }
+            }
+            if (declared > 0)
+            {
+                report.Simplified.Add("EncryptedValue<T> declared by the extension  ->  T (" + declared + " places)");
+            }
         }
 
         /// <summary>

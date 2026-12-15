@@ -427,6 +427,7 @@ try {
         Write-Section 'Unity types with no counterpart, neutralized' $report.Neutralized 'Yellow'
         Write-Section 'Calls turned into no-ops (degraded features)' $report.Stubbed 'Yellow'
         Write-Section 'Conversion operators moved to the type that declares them in Ferrite' $report.Relocated
+        Write-Section 'Members Rust for Ferrite simplified (EncryptedValue dropped, properties turned into fields)' $report.Simplified
         Write-Section '.NET types that live in another assembly on .NET 11, retargeted' $report.Retargeted
         Write-Section 'Assemblies whose non-public types or members it uses (IgnoresAccessChecksTo added)' $report.AccessGranted
         Write-Section 'Overrides made public, because Carbon publicizes their base member' $report.OverridesWidened

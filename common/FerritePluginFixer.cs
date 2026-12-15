@@ -417,29 +417,45 @@ namespace RustFerritePort
         ///   - library.GetFunction("Name"): Carbon's Library lacks it; reflection finds the
         ///     method on both. APPROXIMATION: Oxide looks the name up among the functions
         ///     registered with [LibraryFunction], which may be named apart from their method.
+        ///   - player.userID.Get(): userID is a plain ulong on Ferrite, and only Oxide adds a Get()
+        ///     to it; the cast (ulong)player.userID reads the same value on both. Likewise only
+        ///     Oxide brings back EncryptedValue&lt;T&gt;, which becomes T.
+        ///   - x.IsSteamId(): Carbon's own assemblies, built for the game before Ferrite, declare
+        ///     an overload on EncryptedValue&lt;ulong&gt;, and every call fails (CS7069); it goes to
+        ///     FerriteSteamId.IsSteamId(x), the same check, rebuilt in the plugin.
         /// </summary>
         private void FixForCarbon(List<PluginError> carbonErrors, SyntaxTree tree, SemanticModel model, List<Change> changes)
         {
             var source = tree.GetText();
             var root = tree.GetRoot();
 
+            var unit = (CompilationUnitSyntax)root;
+            string shimFullName;
+            var shimContainer = ShimContainer(unit, out shimFullName);
+            var wantedShims = new List<string>();
+
             // [OnlinePlayers]: Carbon lacks the attribute and the code behind it (see
             // common/shims/online-players.cs and AddOnlinePlayersHooks).
             if (carbonErrors.Any(e => e.Id == "CS0246" && (e.Message.Contains("'OnlinePlayersAttribute'") || e.Message.Contains("'OnlinePlayers'")))
                 && _shimTexts.ContainsKey(OnlinePlayersShim)
                 && !source.ToString().Contains(OnlinePlayersShimType))
-            {
-                var unit = (CompilationUnitSyntax)root;
-                string shimFullName;
-                var shimContainer = ShimContainer(unit, out shimFullName);
-                var usings = unit.DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias == null && u.Name != null).ToList();
-                AppendShims(new List<string> { OnlinePlayersShim }, unit, changes, new HashSet<string>(), usings, shimContainer, shimFullName);
-            }
+                wantedShims.Add(OnlinePlayersShim);
 
+            var steamIdCalls = 0;
             foreach (var group in carbonErrors.Where(e => e.Line > 0 && e.Line <= source.Lines.Count).GroupBy(e => e.Line))
             {
                 var span = source.Lines[group.Key - 1].Span;
                 var nodes = root.DescendantNodes(span).Where(n => span.Contains(n.Span)).ToList();
+
+                // CS7069 on EncryptedValue: Carbon's own IsSteamId(this EncryptedValue<ulong>)
+                // breaks every IsSteamId() call (see common/shims/steam-id.cs).
+                if (group.Any(e => e.Id == "CS7069" && e.Message.Contains("'EncryptedValue<>'")) && _shimTexts.ContainsKey(SteamIdShim))
+                {
+                    foreach (var invocation in nodes.OfType<InvocationExpressionSyntax>())
+                    {
+                        if (RewriteSteamIdCall(invocation, model, shimFullName, changes)) steamIdCalls++;
+                    }
+                }
 
                 if (group.Any(e => e.Id == "CS0123" || e.Id == "CS0407" || e.Id == "CS1503"))
                 {
@@ -448,12 +464,56 @@ namespace RustFerritePort
                         WrapOxideMethodGroup(expression, model, changes);
                 }
 
-                if (group.Any(e => e.Id == "CS1061" || e.Id == "CS0117"))
+                if (group.Any(e => e.Id == "CS0246" && e.Message.Contains("'EncryptedValue<>'")))
+                {
+                    foreach (var name in nodes.OfType<GenericNameSyntax>())
+                        DecryptType(name, changes);
+                }
+
+                // CS7036 too: on Carbon userID.Get() binds to another extension method named Get
+                // (Rust's BurstUtil.Get(NativeArray, int)) and misses its arguments.
+                if (group.Any(e => e.Id == "CS1061" || e.Id == "CS0117" || e.Id == "CS7036"))
                 {
                     foreach (var invocation in nodes.OfType<InvocationExpressionSyntax>())
                         RewriteMissingOxideCall(invocation, model, changes);
                 }
             }
+
+            if (steamIdCalls > 0 && !source.ToString().Contains(SteamIdShimType)) wantedShims.Add(SteamIdShim);
+            if (wantedShims.Count > 0)
+            {
+                var usings = unit.DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias == null && u.Name != null).ToList();
+                AppendShims(wantedShims, unit, changes, new HashSet<string>(), usings, shimContainer, shimFullName);
+            }
+        }
+
+        private const string SteamIdShim = "steam-id";
+
+        // What tells that the shim is in the file.
+        private const string SteamIdShimType = "class FerriteSteamId";
+
+        /// <summary>
+        /// x.IsSteamId(), where x is a string or a ulong (Oxide's and Carbon's overloads), becomes
+        /// FerriteSteamId.IsSteamId(x), in the plugin's shim container: the same check, which
+        /// does not go through Carbon's overload on EncryptedValue&lt;ulong&gt;. A call inside a
+        /// conditional access (a?.b.IsSteamId()) is left alone: its receiver is not an
+        /// expression of its own.
+        /// </summary>
+        private static bool RewriteSteamIdCall(InvocationExpressionSyntax invocation, SemanticModel model, string shimFullName,
+            List<Change> changes)
+        {
+            var access = invocation.Expression as MemberAccessExpressionSyntax;
+            if (access == null || access.Name.Identifier.ValueText != "IsSteamId" || invocation.ArgumentList.Arguments.Count != 0) return false;
+            if (access.Expression.DescendantNodesAndSelf().OfType<MemberBindingExpressionSyntax>().Any()) return false;
+
+            var method = model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
+            if (method == null || !method.IsExtensionMethod || method.ReceiverType == null) return false;
+            var receiver = method.ReceiverType.SpecialType;
+            if (receiver != SpecialType.System_String && receiver != SpecialType.System_UInt64) return false;
+
+            Add(changes, invocation.Span, "global::" + shimFullName + ".FerriteSteamId.IsSteamId(" + access.Expression + ")",
+                "x.IsSteamId() -> FerriteSteamId.IsSteamId(x), the same check (Carbon's own IsSteamId overloads cite EncryptedValue<ulong>, which Ferrite no longer has)");
+            return true;
         }
 
         private const string OnlinePlayersShim = "online-players";
@@ -562,9 +622,22 @@ namespace RustFerritePort
         private static void RewriteMissingOxideCall(InvocationExpressionSyntax invocation, SemanticModel model, List<Change> changes)
         {
             var access = invocation.Expression as MemberAccessExpressionSyntax;
-            if (access == null || invocation.ArgumentList.Arguments.Count != 1) return;
-            var argument = invocation.ArgumentList.Arguments[0].Expression;
+            if (access == null) return;
             var method = model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
+
+            // userID.Get(), serverEntities.entityList.Get(): what the game no longer wraps Oxide
+            // keeps compiling with extension methods that return their receiver
+            // (RustExtensionMethods.Get); Carbon has none.
+            if (invocation.ArgumentList.Arguments.Count == 0 && method != null && method.Name == "Get" && method.IsExtensionMethod
+                && method.ContainingAssembly != null && method.ContainingAssembly.Name.StartsWith("Oxide.", StringComparison.Ordinal))
+            {
+                var identity = method.ReceiverType != null && SymbolEqualityComparer.Default.Equals(method.ReturnType, method.ReceiverType);
+                FixDecryptedValue(invocation, access, model, changes, identity);
+                return;
+            }
+
+            if (invocation.ArgumentList.Arguments.Count != 1) return;
+            var argument = invocation.ArgumentList.Arguments[0].Expression;
 
             if (IsOxideMember(method, "Oxide.Core.OxideMod") && method.Name == "PluginLoaded")
             {
@@ -748,6 +821,8 @@ namespace RustFerritePort
 
             if (diagnostic.Id == "CS7036" && invocation != null && CompleteMovedDefault(diagnostic, invocation, model, changes)) return;
 
+            if (diagnostic.Id == "CS0246" && node is GenericNameSyntax encrypted && DecryptType(encrypted, changes)) return;
+
             // 'out string msg' where Ferrite wants another type (Oxide's PluginErrors on Ferrite
             // has HashSet<string> as its value type): with 'var' the parameter decides the type.
             if (diagnostic.Id == "CS1503"
@@ -896,6 +971,9 @@ namespace RustFerritePort
                 case "Join" when diagnostic.Id == "CS0121" && arguments.Count == 2:
                     return FixAmbiguousJoin(arguments[1].Expression, model, changes);
 
+                case "Get" when diagnostic.Id == "CS1061" && arguments.Count == 0 && memberAccess != null:
+                    return FixDecryptedValue(invocation, memberAccess, model, changes);
+
                 case "LookAt" when arguments.Count == 3 && TypeName(memberAccess?.Expression, model) == "Matrix4x4":
                     // This is Unity's definition: matrix at 'from', with the z axis towards 'to'.
                     var from = "(" + arguments[0].Expression + ")";
@@ -933,6 +1011,127 @@ namespace RustFerritePort
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Rust for Ferrite dropped EncryptedValue: BasePlayer.userID, an EncryptedValue&lt;ulong&gt;
+        /// read with Get(), is a plain ulong now. Get() on a value that is already a number
+        /// becomes a cast to that number's type, which compiles on both: on a server that still
+        /// has EncryptedValue, its conversion operator does what Get() did. With identity true,
+        /// Get() is known to return its receiver (Oxide's own Get() for what the game no longer
+        /// wraps, such as serverEntities.entityList): on another type it is dropped.
+        /// </summary>
+        private static bool FixDecryptedValue(InvocationExpressionSyntax invocation, MemberAccessExpressionSyntax memberAccess,
+            SemanticModel model, List<Change> changes, bool identity = false)
+        {
+            var type = model.GetTypeInfo(memberAccess.Expression).Type;
+            if (type == null) return false;
+            var receiver = memberAccess.Expression;
+            var dropGet = TextSpan.FromBounds(memberAccess.OperatorToken.SpanStart, invocation.Span.End);
+
+            if (!IsNumber(type))
+            {
+                if (!identity) return false;
+                Add(changes, dropGet, "", "x.Get() -> x, the game no longer wraps x (Oxide keeps a Get() that returns it, Carbon does not)");
+                return true;
+            }
+
+            var typeName = type.ToDisplayString();
+
+            // Inside a conditional access (x?.userID.Get()) the receiver has no text of its own to
+            // cast: dropping Get() leaves the value, which is what Get() returned.
+            if (receiver.DescendantNodesAndSelf().OfType<MemberBindingExpressionSyntax>().Any())
+            {
+                Add(changes, dropGet, "", "x?.y.Get() -> x?.y, y is no longer an EncryptedValue");
+                return true;
+            }
+
+            var value = receiver is IdentifierNameSyntax || receiver is MemberAccessExpressionSyntax
+                        || receiver is InvocationExpressionSyntax || receiver is ElementAccessExpressionSyntax
+                        || receiver is ParenthesizedExpressionSyntax
+                ? receiver.ToString()
+                : "(" + receiver + ")";
+            var cast = "(" + typeName + ")" + value;
+
+            // A cast binds looser than a member access: (ulong)x.userID.ToString() would cast the string.
+            var parent = invocation.Parent;
+            if (parent is MemberAccessExpressionSyntax || parent is ConditionalAccessExpressionSyntax
+                || parent is ElementAccessExpressionSyntax || parent is PostfixUnaryExpressionSyntax)
+            {
+                cast = "(" + cast + ")";
+            }
+
+            Add(changes, invocation.Span, cast, "x.Get() -> (" + typeName + ")x, x is no longer an EncryptedValue");
+            return true;
+        }
+
+        /// <summary>
+        /// Rust for Ferrite dropped EncryptedValue&lt;T&gt;: what it wrapped is a plain T now.
+        /// Oxide brings the type back for old plugins, Carbon does not.
+        /// </summary>
+        private static bool DecryptType(GenericNameSyntax name, List<Change> changes)
+        {
+            if (name.Identifier.ValueText != "EncryptedValue" || name.TypeArgumentList.Arguments.Count != 1) return false;
+            var wrapped = name.TypeArgumentList.Arguments[0].ToString();
+
+            // An overload for EncryptedValue<T> next to one for T (API_X(ulong id) and
+            // API_X(EncryptedValue<ulong> id)) would become its duplicate: it goes, commented
+            // out line by line so that no line moves, and its callers reach the one for T.
+            var method = name.Ancestors().OfType<ParameterSyntax>().FirstOrDefault()?.Parent?.Parent as MethodDeclarationSyntax;
+            if (method != null && HasPlainTwin(method))
+            {
+                var text = method.ToString();
+                var newline = text.Contains("\r\n") ? "\r\n" : "\n";
+                Add(changes, method.Span, "// " + text.Replace(newline, newline + "// "),
+                    "overload for EncryptedValue<" + wrapped + "> next to the one for " + wrapped + " -> commented out, EncryptedValue is gone");
+                return true;
+            }
+
+            Add(changes, name.Span, wrapped, "EncryptedValue<" + wrapped + "> -> " + wrapped + ", EncryptedValue is gone");
+            return true;
+        }
+
+        private static readonly Regex EncryptedValueType = new Regex(@"\bEncryptedValue\s*<\s*([^<>]+?)\s*>");
+
+        /// <summary>
+        /// True if the type that declares the method has another method of the same name whose
+        /// parameters are the same once each EncryptedValue&lt;T&gt; is read as T.
+        /// </summary>
+        private static bool HasPlainTwin(MethodDeclarationSyntax method)
+        {
+            var owner = method.Parent as TypeDeclarationSyntax;
+            if (owner == null) return false;
+
+            Func<MethodDeclarationSyntax, string> plain = m => string.Join(",", m.ParameterList.Parameters
+                .Select(p => p.Type == null ? "" : Regex.Replace(EncryptedValueType.Replace(p.Type.ToString(), "$1"), @"\s+", "")));
+            var signature = plain(method);
+            return owner.Members.OfType<MethodDeclarationSyntax>().Any(other => other != method
+                && other.Identifier.ValueText == method.Identifier.ValueText
+                && other.TypeParameterList?.Parameters.Count == method.TypeParameterList?.Parameters.Count
+                && !EncryptedValueType.IsMatch(other.ParameterList.ToString())
+                && plain(other) == signature);
+        }
+
+        private static bool IsNumber(ITypeSymbol type)
+        {
+            switch (type.SpecialType)
+            {
+                case SpecialType.System_SByte:
+                case SpecialType.System_Byte:
+                case SpecialType.System_Int16:
+                case SpecialType.System_UInt16:
+                case SpecialType.System_Int32:
+                case SpecialType.System_UInt32:
+                case SpecialType.System_Int64:
+                case SpecialType.System_UInt64:
+                case SpecialType.System_Single:
+                case SpecialType.System_Double:
+                case SpecialType.System_Decimal:
+                case SpecialType.System_Boolean:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static bool TryFixArgument(InvocationExpressionSyntax invocation, SemanticModel model, List<Change> changes)

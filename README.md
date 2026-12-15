@@ -429,16 +429,22 @@ name, to `porting/ferrite-dll`. For each DLL the script:
 2. Points every Unity reference to the equivalent Ferrite type. Unity types with no Ferrite
    twin become `System.Object`, and the calls that use them become no-ops.
 3. Retargets base-library types that live in a different assembly on .NET 11 than on Mono.
-4. Checks that every type and member reference left resolves against Ferrite, Oxide and .NET 11.
+4. Follows the changes of the game itself on Ferrite. `EncryptedValue<T>` no longer exists, and
+   the values it wrapped are plain: `BasePlayer.userID` is a `ulong`. A read of `userID` as
+   `EncryptedValue<ulong>` reads the `ulong`, and the `Get()` and conversion operators that
+   turned one into the other go away. Properties that became fields, such as `BasePlayer.eyes`
+   and `BaseNetworkable.prefabID`, are read and written as fields. This happens only when the
+   server no longer has the old member: against an earlier build the DLL stays as it was.
+5. Checks that every type and member reference left resolves against Ferrite, Oxide and .NET 11.
    On Carbon, Carbon itself translates the references to Oxide into its own when it loads the
    extension.
-5. Adds `IgnoresAccessChecksTo` where the extension uses non-public game members: it was
+6. Adds `IgnoresAccessChecksTo` where the extension uses non-public game members: it was
    compiled against a publicised Assembly-CSharp, and .NET 11 enforces access rules.
-6. Makes public the extension's overrides of protected game members. Carbon makes those members
+7. Makes public the extension's overrides of protected game members. Carbon makes those members
    public when the server starts, and refuses a type whose override stays protected
    (`Derived method ... cannot reduce access`). An override may be more public than its base
    member, so the same DLL loads on Oxide too.
-7. Moves to an overload the default values of .NET enums, such as
+8. Moves to an overload the default values of .NET enums, such as
    `StringComparison comparison = StringComparison.OrdinalIgnoreCase`. Carbon rewrites every
    extension when it loads it, without looking in .NET's own folder, and stops on such a default
    (`Failed to resolve System.StringComparison`). The parameter loses its default, and an
@@ -469,13 +475,13 @@ name, to `porting/ferrite-dll`. For each DLL the script:
    Methods that are virtual, abstract or generic, take `params`, or have other defaults that
    cannot be written as code, are left as they are and listed in yellow: Carbon still refuses
    that extension.
-8. Moves to `CSPlugin` the calls of `AddCovalenceCommand` and `AddUniversalCommand` made by a
+9. Moves to `CSPlugin` the calls of `AddCovalenceCommand` and `AddUniversalCommand` made by a
    class that derives from `CSPlugin`. Carbon has these methods in `RustPlugin`, not in `Plugin`
    (`Method not found: ... Plugin.AddCovalenceCommand`), and maps `CSPlugin` to `RustPlugin`;
    on Oxide the call finds them in `Plugin`, the base class of `CSPlugin`.
-9. Has Ferrite's official fixer (`ModFix.FixAssembly`) check the result, the same call Oxide and
-   Carbon make when they load an extension.
-10. Loads it for real on .NET 11, to catch the errors only loading reveals.
+10. Has Ferrite's official fixer (`ModFix.FixAssembly`) check the result, the same call Oxide
+    and Carbon make when they load an extension.
+11. Loads it for real on .NET 11, to catch the errors only loading reveals.
 
 At the end the script prints a table, one row per extension, and then two times, as hh:mm:ss:
 
@@ -598,7 +604,9 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
    - `UnityWebRequest.Post` with a dictionary or a multipart form;
    - `FindObjectsOfType(typeof(T))`;
    - `FileStorage.Store`;
-   - `PhysicsScene` queries.
+   - `PhysicsScene` queries;
+   - `player.userID.Get()`, which becomes `(ulong)player.userID`, and `EncryptedValue<ulong>`,
+     which becomes `ulong`: Ferrite no longer has `EncryptedValue`.
 8. Rebuilds inside the plugin the types Ferrite does not have at all (their sources are in
    `common/shims`):
    - multipart form sections and `DownloadHandlerScript`;
@@ -621,6 +629,16 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
     - `Interface.Oxide.PluginLoaded(p)` becomes `(p != null && p.IsLoaded)`;
     - `library.GetFunction("Name")` becomes `library.GetType().GetMethod("Name")`, an
       approximation;
+    - `player.userID.Get()` becomes `(ulong)player.userID`, and `EncryptedValue<T>` becomes
+      `T`: Oxide adds a `Get()` to `ulong` and brings back `EncryptedValue<T>` for the plugins
+      written before, Carbon does not. The other `Get()` calls Oxide keeps that return their
+      own receiver, such as `serverEntities.entityList.Get()`, are dropped too. A method with
+      an `EncryptedValue<T>` parameter, next to the same method for `T`, is commented out line
+      by line: otherwise the two would become identical methods;
+    - `x.IsSteamId()` becomes `FerriteSteamId.IsSteamId(x)`: the same check, rebuilt at the end
+      of the plugin. Carbon's assemblies, built for the previous game build, still have an
+      `IsSteamId` for `EncryptedValue<ulong>`, and because of it every call to `IsSteamId()`
+      fails (`CS7069`);
     - a field marked `[OnlinePlayers]`, which Oxide fills with the online players and Carbon
       does not know: the script rebuilds the attribute and adds, for Carbon only, hooks that
       fill the field as Oxide does (see [Carbon](#carbon)).
@@ -634,9 +652,9 @@ The converted file keeps **the original's lines at their original numbers**:
 - what the script adds as whole lines goes after the last line of the original, formatted,
   below a comment that marks where the original ends: the rebuilt types (multipart forms,
   `DownloadHandlerScript`, `NavMeshObstacle`, `System.Drawing`, `FerriteMaxLinearVelocity`,
-  `FerriteLinearDrive`, `OnlinePlayersAttribute`), for Carbon the hooks that fill the
-  `[OnlinePlayers]` fields, and the `// Reference: JetBrains.Annotations` line when the header
-  has no blank line for it;
+  `FerriteLinearDrive`, `OnlinePlayersAttribute`, `FerriteSteamId`), for Carbon the hooks that
+  fill the `[OnlinePlayers]` fields, and the `// Reference: JetBrains.Annotations` line when the
+  header has no blank line for it;
 - the script checks this and warns if it is not so.
 
 More examples, on **Windows**:
@@ -1028,7 +1046,10 @@ and upload the result.
 | `The type or namespace name 'JetBrains' could not be found` | Carbon | the plugin uses `[UsedImplicitly]`, `[CanBeNull]`, ... and Carbon does not pass it JetBrains.Annotations | convert the plugin: the script adds `// Reference: JetBrains.Annotations` |
 | `The type or namespace name 'OnlinePlayersAttribute' could not be found` | Carbon | the plugin uses `[OnlinePlayers]`, which Carbon does not have | convert the plugin (see [Carbon](#carbon)) |
 | `'OxideMod' does not contain a definition for 'PluginLoaded'`, `'Library' does not contain a definition for 'GetFunction'`, `No overload for 'AddUserGroup' matches delegate` | Carbon | Oxide APIs that Carbon lacks, or has with another signature | convert the plugin |
+| `There is no argument given that corresponds to the required parameter 'index' of 'BurstUtil.Get<T>(in NativeArray<T>, int)'`, `The type or namespace name 'EncryptedValue<>' could not be found` | Carbon | Ferrite no longer has `EncryptedValue`: `userID` is a plain `ulong`. Oxide still compiles these plugins, Carbon does not | convert the plugin |
 | `'CSharpPluginLoader' does not contain a definition for '...'`, `The type or namespace name 'FSWatcher' could not be found`, `'RustPlugin' does not contain a definition for 'Watcher'`, `The name 'LoadedPlugins' does not exist in the current context` | Carbon | the plugin does not use the plugin API, but extends Oxide's own loader: it is written for Oxide's internals | nothing to convert: on Carbon, an equivalent plugin written for Carbon is needed |
+| ``... was not loaded because it uses what this server does not have: EncryptedValue`1 in Assembly-CSharp; BasePlayer.userID ...``, `BasePlayer.get_eyes()`, `BaseNetworkable.get_prefabID()` | Oxide, Carbon | an extension compiled before Ferrite dropped `EncryptedValue` and turned some properties into fields | convert the extension |
+| `Reference to type 'EncryptedValue<>' claims it is defined in 'Assembly-CSharp', but it could not be found` | Carbon | an assembly built for an earlier build of Ferrite still cites `EncryptedValue`: Carbon itself, or an extension not converted | if the error is on a call to `IsSteamId()`, convert the plugin; for an extension, convert it; otherwise a build of Carbon for the new version of Ferrite is needed |
 | `Enclosing type(s) not found` | Oxide, Carbon | an obfuscated extension has types nested in `<Module>`, which .NET 11 refuses | convert the extension |
 | `attempting to implement an inaccessible interface`, `MethodAccessException` | Oxide, Carbon | an extension uses non-public game members, and .NET 11 checks access | convert the extension |
 | `Derived method '...' in type '...' cannot reduce access` | Carbon | an extension overrides a protected game member, which Carbon makes public | convert the extension |

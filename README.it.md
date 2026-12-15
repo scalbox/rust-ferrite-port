@@ -438,16 +438,22 @@ stesso nome, in `porting/ferrite-dll`. Per ogni DLL lo script:
    gemello Ferrite diventano `System.Object`, e le chiamate che li usano non fanno più niente.
 3. Reindirizza i tipi della libreria di base che su .NET 11 stanno in un assembly diverso da
    quello di Mono.
-4. Controlla che ogni riferimento a tipi e membri ancora presente si risolva su Ferrite, Oxide e
+4. Segue i cambi del gioco stesso su Ferrite. `EncryptedValue<T>` non esiste più e i valori che
+   conteneva sono semplici: `BasePlayer.userID` è un `ulong`. Una lettura di `userID` come
+   `EncryptedValue<ulong>` legge l'`ulong`, e spariscono i `Get()` e gli operatori di conversione
+   che passavano dall'uno all'altro. Le proprietà diventate campi, come `BasePlayer.eyes` e
+   `BaseNetworkable.prefabID`, vengono lette e scritte come campi. Succede solo quando il server
+   non ha più il membro vecchio: con una build precedente la DLL resta com'era.
+5. Controlla che ogni riferimento a tipi e membri ancora presente si risolva su Ferrite, Oxide e
    .NET 11.
    Su Carbon i riferimenti a Oxide li traduce Carbon stesso nei suoi, quando carica l'estensione.
-5. Aggiunge `IgnoresAccessChecksTo` dove l'estensione usa membri non pubblici del gioco: era
+6. Aggiunge `IgnoresAccessChecksTo` dove l'estensione usa membri non pubblici del gioco: era
    compilata su un Assembly-CSharp reso pubblico, e .NET 11 applica le regole di accesso.
-6. Rende pubblici gli override dell'estensione sui membri protetti del gioco. Carbon rende
+7. Rende pubblici gli override dell'estensione sui membri protetti del gioco. Carbon rende
    pubblici quei membri all'avvio del server, e rifiuta un tipo il cui override resta protetto
    (`Derived method ... cannot reduce access`). Un override può essere più pubblico del membro
    di base, quindi la stessa DLL si carica anche su Oxide.
-7. Sposta in un overload i valori predefiniti degli enum di .NET, come
+8. Sposta in un overload i valori predefiniti degli enum di .NET, come
    `StringComparison comparison = StringComparison.OrdinalIgnoreCase`. Carbon riscrive ogni
    estensione quando la carica, senza cercare nella cartella di .NET, e si ferma su un valore
    predefinito del genere (`Failed to resolve System.StringComparison`). Il parametro perde il valore predefinito,
@@ -479,13 +485,13 @@ stesso nome, in `porting/ferrite-dll`. Per ogni DLL lo script:
    I metodi virtuali, astratti o generici, con `params`, o con altri valori predefiniti che non si
    possono scrivere come codice, restano come sono e vengono elencati in giallo: Carbon continua a
    rifiutare quell'estensione.
-8. Sposta su `CSPlugin` le chiamate a `AddCovalenceCommand` e `AddUniversalCommand` fatte da una
+9. Sposta su `CSPlugin` le chiamate a `AddCovalenceCommand` e `AddUniversalCommand` fatte da una
    classe che deriva da `CSPlugin`. Carbon ha questi metodi in `RustPlugin`, non in `Plugin`
    (`Method not found: ... Plugin.AddCovalenceCommand`), e traduce `CSPlugin` in `RustPlugin`;
    su Oxide la chiamata li trova in `Plugin`, la classe base di `CSPlugin`.
-9. Fa controllare il risultato al correttore ufficiale di Ferrite (`ModFix.FixAssembly`), la
-   stessa chiamata che fanno Oxide e Carbon quando caricano un'estensione.
-10. La carica davvero su .NET 11, per scoprire gli errori che emergono solo al caricamento.
+10. Fa controllare il risultato al correttore ufficiale di Ferrite (`ModFix.FixAssembly`), la
+    stessa chiamata che fanno Oxide e Carbon quando caricano un'estensione.
+11. La carica davvero su .NET 11, per scoprire gli errori che emergono solo al caricamento.
 
 Alla fine lo script stampa una tabella, una riga per estensione, e poi due tempi, in hh:mm:ss:
 
@@ -611,7 +617,9 @@ Scrive `porting/ferrite-plugins/MyPlugin.cs`. Per ogni plugin lo script:
    - `UnityWebRequest.Post` con un dizionario o un form multipart;
    - `FindObjectsOfType(typeof(T))`;
    - `FileStorage.Store`;
-   - le query di `PhysicsScene`.
+   - le query di `PhysicsScene`;
+   - `player.userID.Get()`, che diventa `(ulong)player.userID`, ed `EncryptedValue<ulong>`, che
+     diventa `ulong`: Ferrite non ha più `EncryptedValue`.
 8. Ricostruisce dentro il plugin i tipi che Ferrite non ha affatto (i loro sorgenti sono in
    `common/shims`):
    - le sezioni dei form multipart e `DownloadHandlerScript`;
@@ -634,6 +642,16 @@ Scrive `porting/ferrite-plugins/MyPlugin.cs`. Per ogni plugin lo script:
     - `Interface.Oxide.PluginLoaded(p)` diventa `(p != null && p.IsLoaded)`;
     - `library.GetFunction("Name")` diventa `library.GetType().GetMethod("Name")`,
       un'approssimazione;
+    - `player.userID.Get()` diventa `(ulong)player.userID`, ed `EncryptedValue<T>` diventa `T`:
+      Oxide aggiunge un `Get()` a `ulong` e ricrea `EncryptedValue<T>` per i plugin scritti
+      prima, Carbon no. Anche gli altri `Get()` che Oxide mantiene e che restituiscono l'oggetto
+      stesso, come `serverEntities.entityList.Get()`, vengono tolti. Un metodo con un parametro
+      `EncryptedValue<T>`, che ha accanto lo stesso metodo per `T`, viene commentato riga per
+      riga: altrimenti diventerebbero due metodi identici;
+    - `x.IsSteamId()` diventa `FerriteSteamId.IsSteamId(x)`: è lo stesso controllo, ricostruito
+      in fondo al plugin. Gli assembly di Carbon, compilati per la build precedente del gioco,
+      hanno ancora un `IsSteamId` per `EncryptedValue<ulong>`, e per colpa di quello ogni
+      chiamata a `IsSteamId()` fallisce (`CS7069`);
     - un campo marcato `[OnlinePlayers]`, che Oxide riempie con i giocatori online e Carbon non
       conosce: lo script ricostruisce l'attributo e aggiunge, solo per Carbon, hook che
       riempiono il campo come fa Oxide (vedi [Carbon](#carbon)).
@@ -647,9 +665,10 @@ Il file convertito mantiene **le righe dell'originale ai loro numeri originali**
 - quello che lo script aggiunge come righe intere va dopo l'ultima riga dell'originale,
   formattato, sotto un commento che segna dove l'originale finisce: i tipi ricostruiti (form
   multipart, `DownloadHandlerScript`, `NavMeshObstacle`, `System.Drawing`,
-  `FerriteMaxLinearVelocity`, `FerriteLinearDrive`, `OnlinePlayersAttribute`), per Carbon gli
-  hook che riempiono i campi `[OnlinePlayers]`, e la riga `// Reference: JetBrains.Annotations`
-  quando l'intestazione non ha una riga vuota per ospitarla;
+  `FerriteMaxLinearVelocity`, `FerriteLinearDrive`, `OnlinePlayersAttribute`,
+  `FerriteSteamId`), per Carbon gli hook che riempiono i campi `[OnlinePlayers]`, e la riga
+  `// Reference: JetBrains.Annotations` quando l'intestazione non ha una riga vuota per
+  ospitarla;
 - lo script lo controlla e avvisa se non è così.
 
 Altri esempi, su **Windows**:
@@ -1048,7 +1067,10 @@ convertirlo e caricare il risultato.
 | `The type or namespace name 'JetBrains' could not be found` | Carbon | il plugin usa `[UsedImplicitly]`, `[CanBeNull]`, ... e Carbon non gli passa JetBrains.Annotations | converti il plugin: lo script aggiunge `// Reference: JetBrains.Annotations` |
 | `The type or namespace name 'OnlinePlayersAttribute' could not be found` | Carbon | il plugin usa `[OnlinePlayers]`, che Carbon non ha | converti il plugin (vedi [Carbon](#carbon)) |
 | `'OxideMod' does not contain a definition for 'PluginLoaded'`, `'Library' does not contain a definition for 'GetFunction'`, `No overload for 'AddUserGroup' matches delegate` | Carbon | API di Oxide che Carbon non ha, o ha con un'altra firma | converti il plugin |
+| `There is no argument given that corresponds to the required parameter 'index' of 'BurstUtil.Get<T>(in NativeArray<T>, int)'`, `The type or namespace name 'EncryptedValue<>' could not be found` | Carbon | Ferrite non ha più `EncryptedValue`: `userID` è un semplice `ulong`. Oxide fa ancora compilare questi plugin, Carbon no | converti il plugin |
 | `'CSharpPluginLoader' does not contain a definition for '...'`, `The type or namespace name 'FSWatcher' could not be found`, `'RustPlugin' does not contain a definition for 'Watcher'`, `The name 'LoadedPlugins' does not exist in the current context` | Carbon | il plugin non usa l'API dei plugin, ma estende il caricatore di Oxide stesso: è scritto per il funzionamento interno di Oxide | niente da convertire: su Carbon serve un plugin equivalente scritto per Carbon |
+| ``... was not loaded because it uses what this server does not have: EncryptedValue`1 in Assembly-CSharp; BasePlayer.userID ...``, `BasePlayer.get_eyes()`, `BaseNetworkable.get_prefabID()` | Oxide, Carbon | estensione compilata prima che Ferrite togliesse `EncryptedValue` e trasformasse alcune proprietà in campi | converti l'estensione |
+| `Reference to type 'EncryptedValue<>' claims it is defined in 'Assembly-CSharp', but it could not be found` | Carbon | un'assembly compilata per una build precedente di Ferrite cita ancora `EncryptedValue`: Carbon stesso o un'estensione non convertita | se l'errore è su una chiamata a `IsSteamId()`, converti il plugin; per un'estensione, convertila; negli altri casi serve una build di Carbon per la nuova versione di Ferrite |
 | `Enclosing type(s) not found` | Oxide, Carbon | un'estensione offuscata ha tipi annidati in `<Module>`, che .NET 11 rifiuta | converti l'estensione |
 | `attempting to implement an inaccessible interface`, `MethodAccessException` | Oxide, Carbon | un'estensione usa membri non pubblici del gioco, e .NET 11 controlla l'accesso | converti l'estensione |
 | `Derived method '...' in type '...' cannot reduce access` | Carbon | un'estensione fa l'override di un membro protetto del gioco, che Carbon rende pubblico | converti l'estensione |
