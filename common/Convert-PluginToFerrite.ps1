@@ -15,6 +15,9 @@
       0. Adds 'using Ferrite;' next to 'using UnityEngine;', as Oxide does on the server, but
          at the start of the line ('using Ferrite; using UnityEngine;'): Oxide looks for it
          only there, and would otherwise add it a second time.
+      0b. Writes Ferrite in place of UnityEngine in the cref of the documentation comments
+          (<see cref="UnityEngine.Component"/>): Ferrite's fixer stops on them with an
+          InvalidCastException, here and on the server, and leaves the whole file unfixed.
       1. Passes the source to Ferrite's official fixer (Ferrite.Mods.ModFix.FixSource, from
          bin) in full mode: it rewrites qualified UnityEngine.* names into their Ferrite.* twins.
       2. Compiles the result with Ferrite's Roslyn, against the Ferrite, Oxide and .NET 11
@@ -131,12 +134,16 @@
           nothing. Oxide compiles several plugins into the same assembly, so the name tied to the
           plugin keeps two identical types apart (CS0101). A 'using static' on the line of an
           existing 'using' imports them: next to 'using System.Drawing;' for the System.Drawing
-          types, otherwise before the first 'using' of the file.
+          types, otherwise before the first 'using' of the file. Carbon also passes plugins the
+          real System.Drawing.Common, which on Linux compiles and then throws: an alias on the
+          same line (using Bitmap = global::FerriteShims<Plugin>.Bitmap;) picks the rebuilt type
+          and keeps the name from being ambiguous (CS0104).
       3c. Writes '// Reference: JetBrains.Annotations' in the plugins that use JetBrains'
           attributes ([UsedImplicitly], [CanBeNull], ...) and lack the line. On Unity they came
-          from UnityEngine.CoreModule; on Ferrite Oxide passes JetBrains.Annotations.dll to
-          every plugin, Carbon only to those that ask for it with that line. It goes on a blank
-          line of the header, so no line moves, or else after the last line of the original.
+          from UnityEngine.CoreModule; on Ferrite, Oxide and Carbon's current build pass
+          JetBrains.Annotations.dll to every plugin, earlier builds of Carbon only to those that
+          ask for it with that line. It goes on a blank line of the header, so no line moves, or
+          else after the last line of the original.
       4. Compiles the result again as Carbon for Ferrite does, from the Carbon SDK (see
          -SdkDir): Ferrite's fixer with Carbon's defines (CARBON, OXIDE_PUBLICIZED, ...),
          Carbon's own translation of Oxide's names into Carbon's, and Carbon's references, where
@@ -145,7 +152,9 @@
          the script writes is the same for both frameworks: one file loads on Oxide and on
          Carbon. Skipped with -SkipCarbon.
          On the lines where Carbon reports them, it rewrites the Oxide APIs that Carbon lacks or
-         has with another signature into code both accept, then checks Oxide again:
+         has with another signature into code both accept, then checks Oxide again. Carbon's
+         current build has its own Get(), IsSteamId() and [OnlinePlayers]: with it in the SDK
+         those are left alone, and the rules below for them serve earlier builds:
            - an Oxide method passed as a delegate (AddToGroup = permission.AddUserGroup;)  ->
              a lambda ((a, b) => permission.AddUserGroup(a, b)): on Carbon the method may take
              one more optional parameter, or return a value, and a method group does not adapt.
@@ -155,14 +164,14 @@
              [LibraryFunction], which may be named apart from their method.
            - player.userID.Get()  ->  (ulong)player.userID, and EncryptedValue<T>  ->  T: Ferrite
              no longer has EncryptedValue, Oxide adds a Get() to ulong and brings
-             EncryptedValue<T> back, Carbon does not. Other Get() calls Oxide keeps that return
+             EncryptedValue<T> back, earlier builds of Carbon do not. Other Get() calls Oxide keeps that return
              their own receiver (serverEntities.entityList.Get()) are dropped; a method taking
              EncryptedValue<T> next to the same method for T is commented out line by line.
            - x.IsSteamId()  ->  FerriteSteamId.IsSteamId(x), the same check, rebuilt by the
-             steam-id shim: Carbon's assemblies, built for the previous game build, still
-             declare an IsSteamId for EncryptedValue<ulong>, and every call fails (CS7069).
+             steam-id shim: earlier builds of Carbon still declare an IsSteamId for
+             EncryptedValue<ulong>, which the game no longer has, and every call fails (CS7069).
            - [OnlinePlayers] on a Hash<BasePlayer, T> field: Oxide's RustPlugin fills it with
-             one T per online player, Carbon has neither the attribute nor that code. The
+             one T per online player, earlier builds of Carbon have neither attribute nor code. The
              online-players shim rebuilds both, for Carbon only (#if CARBON), and a second
              declaration of the plugin's class, after the shims, adds three hooks with
              [HookMethod]: Init fills the field, OnPlayerConnected adds the player,

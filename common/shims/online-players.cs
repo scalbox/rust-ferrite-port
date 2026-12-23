@@ -1,8 +1,8 @@
 #if CARBON
 // Oxide's RustPlugin fills the plugin's fields marked [OnlinePlayers], Hash<BasePlayer, T>, with
 // one T per online player: when the plugin loads, when a player connects, and it removes the
-// player on the tick after the disconnection. Carbon has neither the attribute nor that code:
-// the attribute is rebuilt here, and FerriteOnlinePlayers does the same work, called by hooks
+// player on the tick after the disconnection. Earlier builds of Carbon have neither the
+// attribute nor that code: the attribute is rebuilt here, and FerriteOnlinePlayers does the same work, called by hooks
 // the script adds to the plugin's class (Init, OnPlayerConnected, OnPlayerDisconnected). On
 // Oxide all of this is left out, and Oxide's own code runs. Rebuilt by Convert-PluginToFerrite.ps1.
 

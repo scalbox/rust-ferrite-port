@@ -279,6 +279,11 @@ namespace RustFerritePort
                 result.InfoNotes.Add("added 'using Ferrite;' before 'using UnityEngine;', on the same line, as Oxide does on the server");
             }
 
+            // Without ModFix too: Oxide runs it on the converted file, on the server.
+            var crefs = new List<Change>();
+            FixDocumentationReferences(text, fileName, crefs);
+            if (crefs.Count > 0) text = Apply(text, crefs, result);
+
             var modFixLeft = new List<Ferrite.Mods.SourceFinding>();
             if (useModFix)
             {
@@ -323,6 +328,11 @@ namespace RustFerritePort
 
                 text = Apply(text, changes, result);
             }
+
+            // After the loop: Oxide has no System.Drawing.Common, so nothing above names the clash.
+            var aliases = new List<Change>();
+            AddShimAliases(text, fileName, extraTrees, aliases);
+            if (aliases.Count > 0) text = Apply(text, aliases, result);
 
             // After the loop: Oxide already passes JetBrains.Annotations to every plugin, so the
             // line changes nothing in the compilation above, and appended at the end it cannot
@@ -434,7 +444,7 @@ namespace RustFerritePort
             var shimContainer = ShimContainer(unit, out shimFullName);
             var wantedShims = new List<string>();
 
-            // [OnlinePlayers]: Carbon lacks the attribute and the code behind it (see
+            // [OnlinePlayers]: earlier builds of Carbon lack the attribute and the code behind it (see
             // common/shims/online-players.cs and AddOnlinePlayersHooks).
             if (carbonErrors.Any(e => e.Id == "CS0246" && (e.Message.Contains("'OnlinePlayersAttribute'") || e.Message.Contains("'OnlinePlayers'")))
                 && _shimTexts.ContainsKey(OnlinePlayersShim)
@@ -655,10 +665,10 @@ namespace RustFerritePort
             }
         }
 
-        // Carbon passes JetBrains.Annotations to a plugin only when the plugin asks for it with
-        // '// Reference: JetBrains.Annotations': on Unity the attributes came from
-        // UnityEngine.CoreModule, which Ferrite lacks, while Oxide passes the DLL to every
-        // plugin. Oxide reads the line too, and finds the DLL in its folder.
+        // Earlier builds of Carbon pass JetBrains.Annotations to a plugin only when the plugin
+        // asks for it with '// Reference: JetBrains.Annotations': on Unity the attributes came
+        // from UnityEngine.CoreModule, which Ferrite lacks, while Oxide and Carbon's current
+        // build pass the DLL to every plugin. Oxide reads the line too, and finds the DLL in its folder.
         // '\r?' before the end: with RegexOptions.Multiline '$' stops at '\n', after the '\r' of a
         // Windows line ending.
         private static readonly Regex JetBrainsReferenceLine = new Regex(@"^[ \t]*//[ \t]*Reference[ \t]*:[ \t]*JetBrains\.Annotations[ \t]*\r?$",
@@ -703,7 +713,7 @@ namespace RustFerritePort
                 if (!trivia.IsKind(SyntaxKind.EndOfLineTrivia) && !trivia.IsKind(SyntaxKind.WhitespaceTrivia)) continue;
 
                 Add(changes, line.Span, JetBrainsReference,
-                    "// Reference: JetBrains.Annotations on a blank line: Carbon passes it only to the plugins that ask (Oxide to every plugin)");
+                    "// Reference: JetBrains.Annotations on a blank line: earlier builds of Carbon pass it only to the plugins that ask");
                 return;
             }
 
@@ -714,7 +724,7 @@ namespace RustFerritePort
             if (all.IndexOf(AppendedMarker, StringComparison.Ordinal) < 0) block.Append(newline).Append(AppendedMarker).Append(newline);
             block.Append(JetBrainsReference).Append(newline);
             Add(changes, new TextSpan(all.Length, 0), block.ToString(),
-                "// Reference: JetBrains.Annotations after the last line of the original (no blank line in the header): Carbon passes it only to the plugins that ask");
+                "// Reference: JetBrains.Annotations after the last line of the original (no blank line in the header): earlier builds of Carbon pass it only to the plugins that ask");
         }
 
         // ModFix runs on the original, before the script's own fixes: some of what it reports is
@@ -1385,6 +1395,61 @@ namespace RustFerritePort
                     "using static " + shimFullName + "; before the first using of the file");
         }
 
+        /// <summary>
+        /// Adds 'using Bitmap = global::FerriteShims....Bitmap;' next to the container's
+        /// 'using static', for each rebuilt type with a RequiredUsing (System.Drawing) that the
+        /// plugin names on its own. Carbon passes System.Drawing.Common to every plugin, Oxide
+        /// does not: there Bitmap would be both the rebuilt type and the one 'using System.Drawing;'
+        /// imports (CS0104), and an alias comes before both. The rebuilt types are kept on Carbon
+        /// too, because on Linux System.Drawing.Common compiles and then throws. A plugin converted
+        /// before, which has the container but not the aliases, gets them here.
+        /// </summary>
+        private void AddShimAliases(string text, string fileName, List<SyntaxTree> extraTrees, List<Change> changes)
+        {
+            var markerAt = text.LastIndexOf(AppendedMarker, StringComparison.Ordinal);
+            if (markerAt < 0 || _shimRequiredUsing.Count == 0) return;
+
+            var tree = CSharpSyntaxTree.ParseText(text, _parseOptions, fileName);
+            var root = (CompilationUnitSyntax)tree.GetRoot();
+            string shimFullName;
+            var shimContainer = ShimContainer(root, out shimFullName);
+            var container = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .FirstOrDefault(c => c.SpanStart > markerAt && c.Identifier.Text == shimContainer);
+            if (container == null) return;
+
+            var rebuilt = new HashSet<string>(container.Members.OfType<BaseTypeDeclarationSyntax>()
+                .Select(t => t.Identifier.Text)
+                .Where(n => _shimTriggers.TryGetValue(n, out var key) && _shimRequiredUsing.ContainsKey(key)), StringComparer.Ordinal);
+            if (rebuilt.Count == 0) return;
+
+            var import = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+                .FirstOrDefault(u => u.StaticKeyword.IsKind(SyntaxKind.StaticKeyword) && u.Name != null
+                                     && u.Name.ToString() == "global::" + shimFullName);
+            if (import == null) return;
+
+            // An alias the plugin already has decides for that name.
+            rebuilt.ExceptWith(root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+                .Where(u => u.Alias != null).Select(u => u.Alias.Name.Identifier.Text));
+
+            // Only the names that mean the rebuilt type here: Image may be another type's name.
+            var model = Compile(tree, extraTrees).GetSemanticModel(tree);
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var name in root.DescendantNodes(n => n != container).OfType<IdentifierNameSyntax>())
+            {
+                if (!rebuilt.Contains(name.Identifier.Text) || names.Contains(name.Identifier.Text)) continue;
+                if (name.Parent is QualifiedNameSyntax qualified && qualified.Right == name) continue;
+                if (name.Parent is MemberAccessExpressionSyntax access && access.Name == name) continue;
+
+                var symbol = model.GetSymbolInfo(name).Symbol as INamedTypeSymbol;
+                if (symbol?.ContainingType != null && symbol.ContainingType.Name == shimContainer) names.Add(name.Identifier.Text);
+            }
+            if (names.Count == 0) return;
+
+            Add(changes, new TextSpan(import.Span.End, 0),
+                string.Concat(names.Select(n => " using " + n + " = global::" + shimFullName + "." + n + ";")),
+                "using aliases for " + string.Join(", ", names) + ": Carbon also passes System.Drawing.Common, which has types of the same name");
+        }
+
         private static bool FixFindObjectsOfType(InvocationExpressionSyntax invocation, TypeOfExpressionSyntax typeOf,
             SemanticModel model, List<Change> changes)
         {
@@ -1548,6 +1613,31 @@ namespace RustFerritePort
             }
 
             return result;
+        }
+
+        // <see cref="UnityEngine.X"/> in a documentation comment -> Ferrite.X. ModFix wants to
+        // change that name too, but looks it up outside the comments, finds the member the comment
+        // documents in its place, and stops with an InvalidCastException: the whole file is then
+        // left without its fixes. The engine's own parse options skip the documentation comments,
+        // so the text is parsed here with them.
+        private void FixDocumentationReferences(string text, string fileName, List<Change> changes)
+        {
+            if (text.IndexOf("cref", StringComparison.Ordinal) < 0) return;
+
+            var tree = CSharpSyntaxTree.ParseText(text, _parseOptions.WithDocumentationMode(DocumentationMode.Parse), fileName);
+            foreach (var cref in tree.GetRoot().DescendantNodes(descendIntoTrivia: true).OfType<XmlCrefAttributeSyntax>())
+            {
+                foreach (var name in cref.Cref.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (name.Identifier.Text != "UnityEngine") continue;
+                    // Only as the first part of a name: Other.UnityEngine is something else.
+                    if (name.Parent is QualifiedNameSyntax qualified && qualified.Right == name) continue;
+                    if (name.Parent is NameMemberCrefSyntax member && member.Parent is QualifiedCrefSyntax) continue;
+
+                    Add(changes, name.Span, "Ferrite",
+                        "UnityEngine -> Ferrite in the cref of a documentation comment: Ferrite's fixer stops on it");
+                }
+            }
         }
 
         // Qualified UnityEngine.X, where X does not exist in UnityEngine but Ferrite.X does: this
@@ -2072,7 +2162,7 @@ namespace RustFerritePort
     /// </summary>
     public sealed class CarbonCheck
     {
-        // The assemblies Carbon publicizes on Ferrite: carbon/ferrite/patched on a server, the
+        // The assemblies Carbon publicizes on Ferrite: local/preload/patched on a server, the
         // ones Carbon.Publicizer's config forces plus Facepunch.Raknet and
         // Facepunch.SteamNetworking from its default config. Oxide publicizes everything but
         // System*, Microsoft*, Oxide* and a few more: Ferrite.* are public there, not here.
@@ -2086,8 +2176,9 @@ namespace RustFerritePort
         // AssemblyManager.RefWhitelist in Carbon.Common, without the Unity assemblies Ferrite lacks.
         private static readonly string[] Whitelist =
         {
-            "mscorlib", "netstandard", "System.Core", "System.Data", "System.Drawing", "System.Globalization",
-            "System.Management", "System.Net.Http", "System.Memory", "System.Runtime.CompilerServices.Unsafe",
+            "mscorlib", "netstandard", "System.Core", "System.Data", "System.Drawing", "System.Drawing.Common",
+            "System.Private.Windows.Core", "System.Private.Windows.GdiPlus", "System.Globalization",
+            "JetBrains.Annotations", "System.Management", "System.Net.Http", "System.Memory", "System.Runtime.CompilerServices.Unsafe",
             "System.Runtime", "System.Threading.Tasks.Extensions", "System.Xml.Linq", "System.Xml.Serialization",
             "System.Xml", "System", "Carbon", "Carbon.Common", "Carbon.SDK", "Carbon.Test", "Carbon.Startup",
             "Carbon.Profiler", "MySql.Data", "MySqlConnector", "protobuf-net.Core", "protobuf-net", "websocket-sharp",
@@ -2132,7 +2223,7 @@ namespace RustFerritePort
             _carbonLib = System.IO.Path.Combine(carbonManaged, "lib");
             var modules = System.IO.Path.Combine(carbonManaged, "modules");
             var packages = System.IO.Path.Combine(carbonManaged, "packages");
-            // ScriptCompilationThread._libraryDirectories, without carbon/ferrite/patched: the
+            // ScriptCompilationThread._libraryDirectories, without local/preload/patched: the
             // publicized copies are made here, from bin.
             _libraryDirectories = new[] { _carbonLib, carbonManaged, serverBin, modules, packages };
 

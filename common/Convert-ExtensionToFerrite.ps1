@@ -28,6 +28,11 @@
       2. Neutralizes the Unity types Ferrite does not have: they become System.Object, and every
          call involving them becomes a no-op (it pops the arguments off the stack and returns
          the default value). The feature that used them stays degraded, and the script lists it.
+         Unity's multipart forms are the exception: IMultipartFormSection,
+         MultipartFormDataSection, MultipartFormFileSection and the UnityWebRequest methods that
+         take them are rebuilt inside the extension, on Ferrite's own UnityWebRequest, with the
+         same constructors and the same request body as Unity. An extension that sends files or
+         messages to a Discord webhook this way keeps doing it.
       3. Aligns the version of the references with the assemblies present on Ferrite (Oxide.*,
          Facepunch.*, ...), and retargets the .NET library types that live in a different
          assembly on .NET 11 than on Mono: ValueWebSocketReceiveResult, looked up in System,
@@ -55,10 +60,23 @@
          reads it to complete a call that skips the parameter by naming a later argument.
          Virtual, generic and 'params' methods are left as they are and reported.
          It also moves to CSPlugin the calls of Plugin.AddCovalenceCommand and
-         Plugin.AddUniversalCommand made by a class that derives from CSPlugin. Carbon has
-         them in RustPlugin, not in Plugin ("Method not found: ... Plugin.AddCovalenceCommand"),
-         and maps CSPlugin to RustPlugin; on Oxide the call finds them in Plugin, the base class
-         of CSPlugin.
+         Plugin.AddUniversalCommand made by a class that derives from CSPlugin. Some Carbon
+         builds have them in RustPlugin, not in Plugin ("Method not found: ...
+         Plugin.AddCovalenceCommand"), and map CSPlugin to RustPlugin; on Oxide the call finds
+         them in Plugin, the base class of CSPlugin.
+         It removes the explicit override entries that name HandleAddedToManager or
+         HandleRemovedFromManager of Plugin, CSPlugin or CSharpPlugin. Carbon has these methods
+         only in RustPlugin, and CoreCLR refuses the whole extension ("Method not found: ...
+         CSPlugin.HandleAddedToManager"). The method overrides by name anyway, so nothing
+         changes on Oxide.
+         It makes the calls that add a handler to an Oxide event, such as
+         Plugin.OnRemovedFromManager, go through a helper that does not name the event's type:
+         Carbon cannot load it ("Could not load type 'Oxide.Core.Event`2'"). Other uses of the
+         event types are left as they are and reported.
+         It makes the calls of ExtensionManager.RegisterLibrary go through a helper too. Carbon
+         drops those calls, and the plugins that ask for the library get an empty object
+         (NullReferenceException). The helper calls RegisterLibrary on Oxide, and on Carbon puts
+         the library where GetLibrary looks for it.
       5. Passes the written file to Ferrite's official fixer (ModFix.FixAssembly, in
          Ferrite.Mods.Fix.dll), the same call Oxide makes on the server when it loads an
          extension, and reports its verdict: if it refuses the file (Refused), the server will
@@ -69,7 +87,7 @@
          rejects.
 
     On its own, the official fixer refuses the more complex extensions: it stops on exactly what
-    this script handles (Profiling.Recorder and multipart sections, neutralized;
+    this script handles (Profiling.Recorder, neutralized; multipart sections, rebuilt;
     HashSetConverter, removed; the float2/float3 operators, relocated). The server already fixes
     the simpler extensions by itself at load time; converting them here makes them native and
     removes the warning from the log.
@@ -426,6 +444,7 @@ try {
         Write-Section 'Unity types remapped to Ferrite' $report.Mapped
         Write-Section 'Unity types with no counterpart, neutralized' $report.Neutralized 'Yellow'
         Write-Section 'Calls turned into no-ops (degraded features)' $report.Stubbed 'Yellow'
+        Write-Section 'Calls Ferrite lacks, moved to code rebuilt in the extension' $report.Rebuilt
         Write-Section 'Conversion operators moved to the type that declares them in Ferrite' $report.Relocated
         Write-Section 'Members Rust for Ferrite simplified (EncryptedValue dropped, properties turned into fields)' $report.Simplified
         Write-Section '.NET types that live in another assembly on .NET 11, retargeted' $report.Retargeted
@@ -434,6 +453,10 @@ try {
         Write-Section 'Default values of .NET enums moved to overloads, which Carbon can load' $report.DefaultsSplit
         Write-Section 'Default values of .NET enums left as they are (Carbon will not load the extension)' $report.DefaultsKept 'Yellow'
         Write-Section 'Plugin commands called on CSPlugin, where Carbon has them' $report.PluginCallsRetargeted
+        Write-Section 'Explicit override entries removed, because Carbon lacks the method they name' $report.OverrideEntriesDropped
+        Write-Section 'Handlers added to Oxide events without naming the event type, which Carbon cannot load' $report.EventsRetargeted
+        Write-Section 'Oxide event types still used (they work on Oxide, Carbon cannot load them)' $report.EventsLeft 'Yellow'
+        Write-Section 'Libraries registered in a way that works on Carbon too, which drops RegisterLibrary' $report.LibrariesRetargeted
         Write-Section 'Oxide/Unity JSON converters removed (Newtonsoft 13 handles the type itself)' $report.Dropped
         Write-Section 'Attributes fixed' $report.AttributeFixes
         Write-Section 'Reference versions aligned' $report.VersionUpdates

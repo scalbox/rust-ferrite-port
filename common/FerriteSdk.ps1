@@ -52,9 +52,10 @@ $script:RustAppId = 258550
 # current stable Oxide for Unity.
 $script:OxideArtifactsUrl = 'https://downloads.oxidemod.com/artifacts/Oxide.Rust'
 # The GitHub release of Carbon that holds its Ferrite build. Carbon publishes it apart from its
-# Unity builds, as a test build for the new-engine branch.
+# Unity builds and updates this release in place: the earlier one, ferrite_new_engine_build, no
+# longer exists.
 $script:CarbonRepository = 'CarbonCommunity/Carbon'
-$script:CarbonFerriteRelease = 'ferrite_new_engine_build'
+$script:CarbonFerriteRelease = 'edge_ferrite_build'
 
 function Move-FerriteLegacySdk
 {
@@ -274,7 +275,7 @@ function Install-FerriteCarbonPackage
     <#
         Downloads the Ferrite build of Carbon for $Platform from its GitHub release, checks it
         against the SHA-256 GitHub publishes for it, and puts its carbon folder in $Root, as a
-        server installation does. RustCarbonDedicated, the launcher, is not needed to compile.
+        server installation does. The preloader, next to that folder, is not needed to compile.
     #>
     param(
         [Parameter(Mandatory = $true)] [string]$Root,
@@ -292,7 +293,7 @@ function Install-FerriteCarbonPackage
     }
 
     # Extracted next to the SDK, then only its carbon folder moves in: the archive also holds
-    # the launcher, which nothing here uses.
+    # the preloader, which nothing here uses.
     $download = Join-Path $Root '.carbon-package'
     Install-FerritePortableArchive -Uri $asset.browser_download_url -Destination $download `
         -Description "Carbon for Ferrite ($($release.name))" -HashAlgorithm 'SHA256' `
