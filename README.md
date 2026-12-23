@@ -113,38 +113,36 @@ Ferrite has no `UnityEngine`. It reproduces Unity's API with the same type names
 `Ferrite.*` namespaces: `Ferrite.Vector3`, `Ferrite.GameObject`,
 `Ferrite.Networking.UnityWebRequest`, and so on.
 
-When Oxide or Carbon loads a plugin on Ferrite, it runs Ferrite's official fixer (ModFix):
+When Oxide or Carbon loads a plugin on Ferrite, it runs Ferrite's official fixer (ModFix), which
+turns Unity's names into Ferrite's, in the same way on both:
 
-- Oxide in its **reduced mode**, which in practice only adds `using Ferrite;` next to
-  `using UnityEngine;`;
-- Carbon in its **full mode**, which fixes more, but not everything.
+| In the plugin | After ModFix |
+|---|---|
+| `using UnityEngine;` | `using UnityEngine; using Ferrite;` |
+| `UnityEngine.Time.time` | `Ferrite.Time.time` |
+| `using Object = UnityEngine.Object;` | `using Object = Ferrite.Object;` |
 
-A plugin that needs more than ModFix does is not compiled on the server. The most common cases:
+For many plugins this is enough. A plugin that needs more is not compiled on the server, or
+compiles and then fails while it runs. The most common cases:
 
-- **Unity names written in full.** They do not exist on Ferrite. Oxide's reduced mode leaves them
-  as they are; on Carbon ModFix's full mode fixes more of them, but not all:
-
-  | In the plugin | On Ferrite |
-  |---|---|
-  | `UnityEngine.Time.time` | `Ferrite.Time.time` |
-  | `using Object = UnityEngine.Object;` | `using Object = Ferrite.Object;` |
-
-- **APIs with another signature on Ferrite.** ModFix does not fix them in any mode:
+- **APIs with another signature on Ferrite.** ModFix does not fix them:
 
   | In the plugin | On Ferrite |
   |---|---|
   | `UnityWebRequestTexture.GetTexture(url)` | `UnityWebRequestTexture.GetTexture(url, false)` |
   | `FindObjectsOfType(typeof(MyComponent))` | `FindObjectsOfType<MyComponent>()` |
 
-- **ModFix gives up on the file.** On some sources, such as those with a
-  `/// <see cref="UnityEngine.Component"/>` comment, it stops with an internal error, and Oxide's
+- **ModFix gives up on the file.** On some sources it stops with an internal error, and the server
   log says `ModFix couldn't check this file, which is compiled as it is`: apart from the
-  `using Ferrite;` Oxide adds, the plugin is compiled with no fix at all.
+  `using Ferrite;` Oxide and Carbon add, the plugin is compiled with no fix at all, so even its
+  `UnityEngine.Time.time` stays as it is. The most common cause is a documentation comment with a
+  Unity name of three parts or more, such as `/// <see cref="UnityEngine.UI.Image"/>`, or with one
+  among a method's parameters, such as `/// <see cref="Paint(UnityEngine.Color)"/>`.
 
 These scripts close that gap. Each comes as a `.ps1` for Windows and a `.sh` for Linux:
 
 - **`Convert-PluginToFerrite`**, for plugin sources (`.cs`):
-  - runs ModFix in **full mode**, then fixes what ModFix does not know;
+  - runs ModFix, as the server does, then fixes what ModFix does not know;
   - compiles the plugin against Ferrite the way Oxide and Carbon do on the server, and works
     from the compiler's own errors, so it also fixes the files ModFix gave up on;
   - fixes what compiles but would fail when the plugin runs: Harmony patches Ferrite refuses,
@@ -614,9 +612,9 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
    Carbon adds it a second time.
 2. Runs Ferrite's official fixer (`ModFix.FixSource`), which rewrites qualified
    `UnityEngine.*` names into `Ferrite.*`. Before that, the script does the same in the
-   documentation comments: `/// <see cref="UnityEngine.Component"/>` becomes
-   `/// <see cref="Ferrite.Component"/>`. The fixer stops with an error on those comments, and
-   leaves the whole file without fixes.
+   documentation comments: `/// <see cref="UnityEngine.UI.Image"/>` becomes
+   `/// <see cref="Ferrite.UI.Image"/>`. On names such as this one the fixer stops with an error
+   (see [What it does](#what-it-does)), and leaves the whole file without fixes.
 3. Compiles the plugin against Ferrite and Oxide, with the references publicised exactly as
    Oxide does on the server and the same defines (`OXIDE`, `RUST`, `FERRITE`, ...).
 4. Fixes the Harmony patches that Harmony 3, the version Ferrite ships, refuses at load time
@@ -644,7 +642,7 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
    | `UnityEngine.X` left by Ferrite's fixer | `Ferrite.X` |
    | `UnityWebRequestTexture.GetTexture(url)` | `GetTexture(url, false)` |
    | `UnityWebRequest.Post(url, dictionary)` | `Post` with a `WWWForm` that has the same fields |
-   | `UnityWebRequest.Post` with a multipart form, `WWWForm` with `AddBinaryData` | `FerriteMultipartForm`, rebuilt in the plugin, which writes the same request body |
+   | `UnityWebRequest.Post` with a multipart form, `WWWForm` with `AddBinaryData` | `FerriteMultipartForm`, rebuilt in the plugin, which sends the same fields and files |
    | `FindObjectsOfType(typeof(T))` | `FindObjectsOfType<T>()` |
    | `GetComponent("Name")` | a search by name among the object's components |
    | `ScriptableObject.CreateInstance("T")` | `CreateInstance(typeof(T))` |
@@ -670,7 +668,8 @@ Writes `porting/ferrite-plugins/MyPlugin.cs`. For each plugin the script:
      of .NET and stay the original ones. Next to `using System.Drawing;` the script writes that
      the rebuilt types are the ones to use
      (`using Bitmap = global::FerriteShimsMyPlugin.Bitmap;`), because Carbon gives plugins the
-     original ones too (see [Carbon](#carbon));
+     original ones too (see [Carbon](#carbon)). Text (`DrawString`, `Font`) and lines (`Pen`) are
+     not rebuilt: a plugin that draws them keeps its errors;
    - components that stand in for `Rigidbody.maxLinearVelocity` and for the linear drives of
      `ConfigurableJoint` (see *Limitations*).
 9. Compiles again, as long as there is something left it knows how to fix.
@@ -820,13 +819,13 @@ wrong parameter, or a `-Path` that holds no plugin to convert.
   - The server never runs it on plugins by itself.
 - **Oxide or Carbon**, the plugin framework running on the server: **changes plugins at every
   load.**
-  - It calls Ferrite's ModFix: Oxide in its **reduced mode**, which in practice adds
-    `using Ferrite;` and little else; Carbon in its **full mode**, which fixes more, but not
-    everything. Carbon also translates Oxide's names into its own.
+  - It calls Ferrite's ModFix, which makes the same fixes on Oxide and on Carbon: it turns
+    Unity's names into Ferrite's, but does not fix everything. Carbon also translates Oxide's
+    names into its own.
   - It works in memory, on the code it compiles: the `.cs` file on disk stays as it is.
 - **This script**, `Convert-PluginToFerrite`, run on your PC: **changes plugins once**,
   before they go to the server.
-  - It calls the same ModFix of Ferrite in **full mode**, as Carbon does.
+  - It calls the same ModFix of Ferrite, as Oxide and Carbon do.
   - It adds fixes of its own that neither Ferrite nor Oxide nor Carbon make.
   - It writes the converted file.
 
@@ -853,7 +852,7 @@ The columns:
   These fixes exist only in the converted file. If the original, unconverted plugin is put on
   the server, neither Oxide nor Carbon makes any of them: that is why such a plugin often fails
   to compile there.
-- **ModFix:** changes made by Ferrite's fixer, called by the script in full mode, grouped by
+- **ModFix:** changes made by Ferrite's fixer when the script called it, grouped by
   rule. `FER2004 x11` means that rule was applied 11 times. Empty when there was nothing to
   change, with `-NoModFix`, or when the fixer gave up on the file (the detail says so). If its
   changes would move lines, they are discarded and the detail says
@@ -1099,7 +1098,7 @@ and upload the result.
 | `Null method for ...` (Harmony) | Oxide, Carbon | the plugin looks up through reflection a member that is no longer public on Ferrite | convert the plugin: the script adds `BindingFlags.NonPublic` where needed |
 | `Unrelated classes cannot describe the same non-null object: ... parameter __instance bound to __instance ...` | Oxide, Carbon | a Harmony patch has an `__instance` of a class unrelated to the patched one, such as `ScientistNPC __instance` in a patch of `TunnelDweller`; Harmony 2 on Unity accepted it, Harmony 3 on Ferrite refuses the patch | convert the plugin: the script puts the patched class (`TunnelDweller __instance`) |
 | `Failed to automatically Harmony patch '...' (MissingMethodException: Method not found: '?')`, `Patching exception in method virtual System.Threading.Tasks.ValueTask ...` | Oxide, Carbon | the plugin patches with Harmony a game method that returns `ValueTask` on Ferrite, such as `CompanionServer.Handlers.MapMarkers.Execute`: Harmony stops while it prepares the patch, before the plugin's code | nothing to convert (see [Limitations](#limitations)): the plugin loads without that patch |
-| `ModFix couldn't check this file, which is compiled as it is` | Oxide | Ferrite's fixer gave up on the file, which is compiled without fixes | convert the plugin: the script fixes it anyway |
+| `ModFix couldn't check this file, which is compiled as it is` | Oxide and Carbon | Ferrite's fixer gave up on the file, which is compiled without fixes | convert the plugin: the script fixes it anyway |
 | `Argument 2: cannot convert from 'out string' to 'out System.Collections.Generic.HashSet<string>'` | Oxide | on Ferrite, Oxide's `PluginErrors` has `HashSet<string>` as its value type | convert the plugin: the script writes `out var` |
 | `Argument 1: cannot convert from 'string' to 'System.Type'` | Oxide, Carbon | on Ferrite, `GetComponent` and `ScriptableObject.CreateInstance` do not take the type's name as a string | convert the plugin |
 | `Argument 2: cannot convert from 'System.Collections.Generic.Dictionary<string, string>' to 'Ferrite.WWWForm'` | Oxide, Carbon | Ferrite has no `UnityWebRequest.Post` taking a dictionary of fields | convert the plugin: the script builds a `WWWForm` with the same fields |

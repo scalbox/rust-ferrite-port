@@ -5,10 +5,11 @@
 
 .DESCRIPTION
     Ferrite (Rust on .NET 11) contains no UnityEngine: it reproduces its API with the same type
-    names in the Ferrite.* namespaces. When it loads a plugin, Oxide adds 'using Ferrite;' to it
-    and runs Ferrite's fixer in reduced mode: qualified names (UnityEngine.Time,
-    UnityEngine.Object.Destroy, ...) and APIs with a different signature on Ferrite are left
-    untouched, and the plugin does not compile.
+    names in the Ferrite.* namespaces. When they load a plugin, Oxide and Carbon add
+    'using Ferrite;' to it and run Ferrite's fixer, which turns qualified names
+    (UnityEngine.Time, UnityEngine.Object.Destroy, ...) into Ferrite's. APIs with a different
+    signature on Ferrite and types Ferrite lacks are left untouched, and so is the whole file
+    when the fixer stops on it: the plugin does not compile.
 
     For each plugin, the script:
 
@@ -16,10 +17,11 @@
          at the start of the line ('using Ferrite; using UnityEngine;'): Oxide looks for it
          only there, and would otherwise add it a second time.
       0b. Writes Ferrite in place of UnityEngine in the cref of the documentation comments
-          (<see cref="UnityEngine.Component"/>): Ferrite's fixer stops on them with an
+          (<see cref="UnityEngine.UI.Image"/>): on names of three parts or more, like this one,
+          and on Unity names among a method's parameters, Ferrite's fixer stops with an
           InvalidCastException, here and on the server, and leaves the whole file unfixed.
       1. Passes the source to Ferrite's official fixer (Ferrite.Mods.ModFix.FixSource, from
-         bin) in full mode: it rewrites qualified UnityEngine.* names into their Ferrite.* twins.
+         bin): it rewrites qualified UnityEngine.* names into their Ferrite.* twins.
       2. Compiles the result with Ferrite's Roslyn, against the Ferrite, Oxide and .NET 11
          runtime assemblies, with the defines Oxide uses on the server (OXIDE, RUST, FERRITE, ...).
          The references are first publicized with Oxide.Publicize, the same code Oxide runs on

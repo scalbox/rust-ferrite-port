@@ -55,8 +55,11 @@ Carbon, supported alike; keep the two, and any announcement, saying the same thi
   tag message), then `## What's new in vX.Y.Z` with the changes since the previous tag.
   `.github/release-notes.md` is the text that is the same for every version (what is in the zip,
   getting started, requirements, status, support): do not put version-specific content there.
-  The user creates the tag with `git tag -a vX.Y.Z -F .github/changelog/vX.Y.Z.md` and pushes
-  it; the release workflow publishes the changelog of the tag followed by release-notes.md.
+  The user creates the tag with
+  `git tag -a vX.Y.Z --cleanup=whitespace -F .github/changelog/vX.Y.Z.md` and pushes it: without
+  `--cleanup=whitespace` git takes the lines that start with `#` for comments, and the tag message
+  loses its headings. The release workflow publishes the changelog of the tag followed by
+  release-notes.md.
 - The root `.ps1` launchers, the converters in `common`, `common/FerriteToolchain.ps1` and
   `win/FerritePlatform.ps1` must keep parsing on Windows PowerShell 5.1 up to the relaunch: no
   `??`, ternaries or `&&`. Defaults that use `$PSScriptRoot` are computed after the `param`
